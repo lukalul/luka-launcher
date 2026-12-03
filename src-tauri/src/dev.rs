@@ -4,7 +4,7 @@
 
 /// Whether the launcher offers Minecraft 1.21.11 (version picker); on once luka for 1.21.11 is released. Same switch as
 /// `GameVersion.OFFER_1_21_11` in the Java launcher: flip both together.
-pub const OFFER_1_21_11: bool = false;
+pub const OFFER_1_21_11: bool = true;
 
 fn env_on(name: &str) -> bool {
     std::env::var(name).map(|v| matches!(v.trim(), "1" | "true" | "yes")).unwrap_or(false)

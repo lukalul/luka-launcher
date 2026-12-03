@@ -579,6 +579,7 @@ pub fn run() {
             dev_hooks
         ])
         .setup(|_| {
+            selfupdate::clean_old_copy();
             if let Ok(t) = std::fs::read_to_string(util::root().join("launcher.log")) {
                 if crate::scrub::clean(&t) != t {
                     crate::scrub::scrub_file(&util::root().join("launcher.log"));

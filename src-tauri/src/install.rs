@@ -147,7 +147,7 @@ fn extract_runtime_zip(archive: &Path, target: &Path) -> Res<()> {
 }
 
 #[cfg(unix)]
-fn extract_runtime_tar_gz(archive: &Path, target: &Path) -> Res<()> {
+pub(crate) fn extract_runtime_tar_gz(archive: &Path, target: &Path) -> Res<()> {
     let f = fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(f));
     for entry in tar.entries().map_err(|e| e.to_string())? {
@@ -169,7 +169,7 @@ fn extract_runtime_tar_gz(archive: &Path, target: &Path) -> Res<()> {
 }
 
 #[cfg(not(unix))]
-fn extract_runtime_tar_gz(_archive: &Path, _target: &Path) -> Res<()> {
+pub(crate) fn extract_runtime_tar_gz(_archive: &Path, _target: &Path) -> Res<()> {
     Err("tar.gz runtimes are for Linux".into())
 }
 
