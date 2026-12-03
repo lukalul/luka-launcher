@@ -1,0 +1,237 @@
+//! Microsoft sign-in for Minecraft (ported from MicrosoftAuth.java): the device-code flow (the player enters a short
+//! code at microsoft.com/link), then Xbox Live, XSTS and the Minecraft services. The app id is `msClientId` from
+//! launcher.properties (default: the client id open-source launchers use, which only works through login.live.com).
+//! Tokens are never logged; the log gets step names and Microsoft's error codes only.
+
+use crate::util::{self, Res};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const TENANT: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
+const SCOPE: &str = "XboxLive.signin offline_access";
+const LIVE: &str = "https://login.live.com/";
+const LIVE_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
+
+pub struct Session {
+    pub name: String,
+    pub uuid: String,
+    pub access_token: String,
+    pub refresh_token: String,
+}
+
+pub struct Auth {
+    client_id: String,
+    live: bool,
+}
+
+fn post_form(url: &str, form: &[(&str, &str)]) -> Res<Value> {
+    let mut last = String::new();
+    for attempt in 0..3u64 {
+        match util::client().post(url).header("Accept", "application/json").timeout(Duration::from_secs(30)).form(form).send() {
+            Ok(r) => {
+                let code = r.status().as_u16();
+                let text = r.text().unwrap_or_default();
+                let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                // pending/slow_down answers come with 400 and are part of the flow
+                if code >= 400 && body["error"].as_str().is_none() {
+                    return Err(format!("HTTP {code} from {url}"));
+                }
+                return Ok(body);
+            }
+            Err(e) => last = e.to_string(),
+        }
+        std::thread::sleep(Duration::from_millis(700 * (attempt + 1)));
+    }
+    Err(last)
+}
+
+fn post_json(url: &str, body: &Value) -> Res<Value> {
+    let mut req = util::client().post(url).header("Accept", "application/json").timeout(Duration::from_secs(30)).json(body);
+    if url.contains("xboxlive.com") {
+        req = req.header("x-xbl-contract-version", "1");
+    }
+    let r = req.send().map_err(|e| e.to_string())?;
+    let code = r.status().as_u16();
+    let text = r.text().unwrap_or_default();
+    if code >= 400 {
+        return Err(format!("HTTP {code}: {}", crate::scrub::clean(&text)));
+    }
+    serde_json::from_str(&text).map_err(|_| format!("Unreadable answer from {url}"))
+}
+
+fn get_bearer(url: &str, token: &str) -> Res<Value> {
+    let r = util::client().get(url).bearer_auth(token).header("Accept", "application/json").timeout(Duration::from_secs(30)).send().map_err(|e| e.to_string())?;
+    let code = r.status().as_u16();
+    let text = r.text().unwrap_or_default();
+    if code >= 400 {
+        return Err(format!("HTTP {code}: {}", crate::scrub::clean(&text)));
+    }
+    serde_json::from_str(&text).map_err(|_| format!("Unreadable answer from {url}"))
+}
+
+/// Xbox's error codes, in plain words (Prism's wording).
+fn xerr_message(body: &str) -> Option<String> {
+    let at = body.find("\"XErr\"")?;
+    let digits: String = body[at + 6..].chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+    let code: i64 = digits.parse().ok()?;
+    Some(match code - 2148916000 {
+        233 => format!("This Microsoft account has no Xbox profile. Buy Minecraft Java Edition on minecraft.net first (Xbox error {code})."),
+        235 => format!("Xbox Live is not available in this account's country (Xbox error {code})."),
+        238 => format!("This is an underage account that is not in a Microsoft family yet (Xbox error {code})."),
+        236 => format!("Proof of age is required on this Microsoft account (Xbox error {code})."),
+        237 => format!("This account has reached its playtime limit (Xbox error {code})."),
+        227 => format!("Xbox banned this account (Xbox error {code})."),
+        229 => format!("A guardian has to allow online play on this account (Xbox error {code})."),
+        234 => format!("The Xbox terms of service have not been accepted on this account (Xbox error {code})."),
+        _ => format!("Xbox refused the sign-in (Xbox error {code})."),
+    })
+}
+
+fn step<T>(name: &str, call: impl FnOnce() -> Res<T>) -> Res<T> {
+    match call() {
+        Ok(v) => {
+            util::log(&format!("sign-in {name}: ok"));
+            Ok(v)
+        }
+        Err(e) => {
+            util::log(&format!("sign-in {name} FAILED: {e}"));
+            if let Some(x) = xerr_message(&e) {
+                return Err(x);
+            }
+            if name.starts_with("Minecraft sign-in") && (e.contains("INVALID_REGISTRATION") || e.contains("HTTP 403")) {
+                return Err(format!(
+                    "Minecraft refused this app ID: Mojang has to approve an Azure app before it can sign in to Minecraft \
+                     (request it at aka.ms/mce-reviewappid). {e}"
+                ));
+            }
+            Err(format!("{name} failed: {e}"))
+        }
+    }
+}
+
+impl Auth {
+    pub fn new(client_id: String, live: bool) -> Auth {
+        Auth { client_id, live }
+    }
+
+    fn token_url(&self) -> String {
+        if self.live { format!("{LIVE}oauth20_token.srf") } else { format!("{TENANT}token") }
+    }
+
+    fn scope(&self) -> &'static str {
+        if self.live { LIVE_SCOPE } else { SCOPE }
+    }
+
+    /// Shows the code through `prompt(code, url)` and waits until it was entered (or `cancelled`).
+    pub fn sign_in(&self, prompt: impl Fn(&str, &str), status: &dyn Fn(&str), cancelled: &AtomicBool) -> Res<Session> {
+        if self.client_id.trim().is_empty() {
+            return Err("Microsoft sign-in is not set up in this launcher. You can still play with a name.".into());
+        }
+        let start_url = if self.live { format!("{LIVE}oauth20_connect.srf") } else { format!("{TENANT}devicecode") };
+        let mut form = vec![("client_id", self.client_id.as_str()), ("scope", self.scope())];
+        if self.live {
+            form.push(("response_type", "device_code"));
+        }
+        let start = post_form(&start_url, &form)?;
+        let (Some(device), Some(user_code)) = (start["device_code"].as_str(), start["user_code"].as_str()) else {
+            return Err(format!("Microsoft did not give a sign-in code ({})", util::s(&start["error"])));
+        };
+        let url = start["verification_uri"].as_str().unwrap_or("https://www.microsoft.com/link");
+        let interval = start["interval"].as_u64().unwrap_or(5).max(2);
+        let expires = start["expires_in"].as_u64().unwrap_or(900);
+        util::log("sign-in: device code issued, waiting for the player to enter it");
+        prompt(user_code, url);
+        let deadline = Instant::now() + Duration::from_secs(expires);
+        let token_url = self.token_url();
+        while Instant::now() < deadline {
+            for _ in 0..interval * 10 {
+                if cancelled.load(Ordering::SeqCst) {
+                    return Err("Sign-in cancelled".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let answer = post_form(&token_url, &[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("client_id", self.client_id.as_str()),
+                ("device_code", device),
+            ])?;
+            if let Some(access) = answer["access_token"].as_str() {
+                return self.finish(access, answer["refresh_token"].as_str().unwrap_or(""), status);
+            }
+            let error = util::s(&answer["error"]);
+            if !error.is_empty() && error != "authorization_pending" && error != "slow_down" {
+                util::log(&format!("sign-in token poll error: {error}"));
+                return Err(match error.as_str() {
+                    "expired_token" => "The code expired. Start the sign-in again.".into(),
+                    "authorization_declined" => "The sign-in was declined on Microsoft's page.".into(),
+                    _ => format!("Sign-in failed: {error}"),
+                });
+            }
+        }
+        Err("The code expired. Start the sign-in again.".into())
+    }
+
+    /// Signs in again silently with a stored refresh token.
+    pub fn refresh(&self, refresh: &str, status: &dyn Fn(&str)) -> Res<Session> {
+        let answer = post_form(&self.token_url(), &[
+            ("client_id", self.client_id.as_str()),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("scope", self.scope()),
+        ])?;
+        let Some(access) = answer["access_token"].as_str() else {
+            return Err("Microsoft refused the saved login. Sign in again under Accounts.".into());
+        };
+        let next = answer["refresh_token"].as_str().filter(|t| !t.is_empty()).unwrap_or(refresh);
+        self.finish(access, next, status)
+    }
+
+    fn finish(&self, ms_access: &str, refresh: &str, status: &dyn Fn(&str)) -> Res<Session> {
+        status("Signing in to Xbox Live");
+        let ticket = format!("{}{ms_access}", if self.live { "t=" } else { "d=" });
+        let xbl = step("Xbox Live", || {
+            post_json(
+                "https://user.auth.xboxlive.com/user/authenticate",
+                &json!({"Properties": {"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": ticket},
+                        "RelyingParty": "http://auth.xboxlive.com", "TokenType": "JWT"}),
+            )
+        })?;
+        let xbl_token = util::s(&xbl["Token"]);
+        let uhs = util::s(&xbl["DisplayClaims"]["xui"][0]["uhs"]);
+        status("Getting the Minecraft ticket");
+        let xsts = step("Xbox security token", || {
+            post_json(
+                "https://xsts.auth.xboxlive.com/xsts/authorize",
+                &json!({"Properties": {"SandboxId": "RETAIL", "UserTokens": [xbl_token]},
+                        "RelyingParty": "rp://api.minecraftservices.com/", "TokenType": "JWT"}),
+            )
+        })?;
+        let xsts_token = util::s(&xsts["Token"]);
+        if xsts_token.is_empty() {
+            return Err("Xbox did not give a security token".into());
+        }
+        status("Signing in to Minecraft");
+        let xtoken = format!("XBL3.0 x={uhs};{xsts_token}");
+        let login = step("Minecraft sign-in", || {
+            post_json("https://api.minecraftservices.com/launcher/login", &json!({"xtoken": xtoken, "platform": "PC_LAUNCHER"}))
+        })
+        .or_else(|_| {
+            step("Minecraft sign-in (login_with_xbox)", || {
+                post_json("https://api.minecraftservices.com/authentication/login_with_xbox", &json!({"identityToken": xtoken}))
+            })
+        })?;
+        let mc = util::s(&login["access_token"]);
+        if mc.is_empty() {
+            return Err("Minecraft sign-in failed".into());
+        }
+        let profile = step("Minecraft profile", || get_bearer("https://api.minecraftservices.com/minecraft/profile", &mc))
+            .map_err(|_| "This account does not own Minecraft Java Edition".to_string())?;
+        let (uuid, name) = (util::s(&profile["id"]), util::s(&profile["name"]));
+        if uuid.is_empty() || name.is_empty() {
+            return Err("This account does not own Minecraft Java Edition".into());
+        }
+        util::log(&format!("Signed in as {name}"));
+        Ok(Session { name, uuid, access_token: mc, refresh_token: refresh.to_string() })
+    }
+}

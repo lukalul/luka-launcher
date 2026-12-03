@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "luka launcher",
+  "mainBinaryName": "luka",
+  "version": "2.0.0",
+  "identifier": "wtf.luka.launcher",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "luka",
+        "width": 1000,
+        "height": 620,
+        "minWidth": 900,
+        "minHeight": 580,
+        "maxWidth": 1400,
+        "maxHeight": 900,
+        "resizable": true,
+        "maximizable": false,
+        "decorations": false,
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#0C0910",
+        "shadow": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: asset:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "copyright": "Copyright (C) 2026 the luka contributors. GPL-3.0-or-later.",
+    "category": "Game",
+    "shortDescription": "luka launcher",
+    "publisher": "luka",
+    "homepage": "https://luka.wtf",
+    "license": "GPL-3.0-or-later",
+    "longDescription": "Installs, updates and starts luka, a Minecraft client.",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/hooks.nsh",
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

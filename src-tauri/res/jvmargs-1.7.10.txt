@@ -1,0 +1,17 @@
+-Duser.language=en
+-XX:+UseG1GC
+-XX:+ParallelRefProcEnabled
+-XX:MaxGCPauseMillis=50
+-XX:+UnlockExperimentalVMOptions
+-XX:+DisableExplicitGC
+-Dfabric.fixPackageAccess=true
+-Dfabric.gameVersion=1.7.10
+--enable-native-access=ALL-UNNAMED
+--sun-misc-unsafe-memory-access=allow
+--add-opens=java.base/java.lang=ALL-UNNAMED
+--add-opens=java.base/java.lang.reflect=ALL-UNNAMED
+--add-opens=java.base/java.nio=ALL-UNNAMED
+--add-opens=java.base/java.util=ALL-UNNAMED
+--add-opens=java.base/sun.nio.ch=ALL-UNNAMED
+--add-opens=java.desktop/sun.awt=ALL-UNNAMED
+--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED

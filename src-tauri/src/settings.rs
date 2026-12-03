@@ -1,0 +1,332 @@
+//! The launcher's own settings: `launcher.properties` in the luka folder, the same file and keys as the Java launcher
+//! (`Settings.java`), so a player keeps RAM, renderer, version and Java options when switching launchers.
+
+use crate::props::Props;
+use crate::util::{self, Res};
+use serde::Serialize;
+use std::path::PathBuf;
+
+pub const DEFAULT_MS_CLIENT_ID: &str = "00000000402b5328";
+pub const DEFAULT_UPDATE_URL: &str = "https://client.luka.wtf/update.json";
+
+pub struct Settings {
+    values: Props,
+}
+
+fn file() -> PathBuf {
+    util::root().join("launcher.properties")
+}
+
+impl Settings {
+    /// Read fresh every time: the Java launcher (or a second window) may have changed the file.
+    pub fn load() -> Settings {
+        Settings { values: Props::load(&file()) }
+    }
+
+    pub fn get(&self, key: &str, fallback: &str) -> String {
+        self.values.get_or(key, fallback).to_string()
+    }
+
+    pub fn ram_mb(&self) -> u32 {
+        self.values.get("ramMb").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or_else(default_ram_mb)
+    }
+
+    pub fn renderer(&self) -> &'static str {
+        if self.values.get_or("renderer", "normal").trim() == "vulkan" { "vulkan" } else { "normal" }
+    }
+
+    /// The saved version id; `GameVersion::of` maps anything unknown to 1.8.9 as the Java launcher does.
+    pub fn version_id(&self) -> String {
+        self.values.get_or("mcVersion", "1.8.9").trim().to_string()
+    }
+
+    pub fn update_url(&self) -> String {
+        if let Ok(v) = std::env::var("LUKA_MANIFEST") {
+            if !v.trim().is_empty() {
+                return v.trim().to_string();
+            }
+        }
+        self.values.get_or("updateUrl", DEFAULT_UPDATE_URL).trim().to_string()
+    }
+
+    pub fn seen_changelog(&self) -> String {
+        self.values.get_or("seenChangelog", "").trim().to_string()
+    }
+
+    pub fn ms_client_id(&self) -> String {
+        self.values.get_or("msClientId", DEFAULT_MS_CLIENT_ID).to_string()
+    }
+
+    /// True when the sign-in app only works through login.live.com (the default client ID does).
+    pub fn ms_live_flow(&self) -> bool {
+        match self.values.get("msLiveFlow") {
+            Some(v) => v.trim().eq_ignore_ascii_case("true"),
+            None => self.ms_client_id() == DEFAULT_MS_CLIENT_ID,
+        }
+    }
+
+    /// "keep", "hide" or "close": what the launcher does once the game runs.
+    pub fn on_launch(&self) -> String {
+        let v = self.values.get_or("onLaunch", "keep");
+        if v == "hide" || v == "close" { v.to_string() } else { "keep".into() }
+    }
+
+    pub fn java_args_text(&self) -> String {
+        self.values.get_or("javaArgs", "").trim().to_string()
+    }
+
+    pub fn java_args(&self) -> Vec<String> {
+        joined(&self.java_args_text()).into_iter().filter(|a| !ignored_arg(a)).collect()
+    }
+
+    pub fn username(&self) -> String {
+        let fallback: String = std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_else(|_| "Player".into())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        self.values.get("username").map(|s| s.to_string()).unwrap_or(fallback)
+    }
+
+    /// Changes one key and saves at once (read again first, so nothing another program wrote meanwhile is lost).
+    pub fn set(key: &str, value: &str) -> Res<()> {
+        let mut fresh = Props::load(&file());
+        fresh.set(key, value);
+        fresh.save(&file(), "luka launcher").map_err(|e| format!("Could not save the settings: {e}"))
+    }
+}
+
+/// RAM for a player who never moved the slider: 3 GB, but at most half of this PC's memory in 512 MB steps, at least 1 GB.
+pub fn default_ram_mb() -> u32 {
+    let total = util::total_memory_mb();
+    if total == 0 {
+        return 3072;
+    }
+    let half = total / 2 / 512 * 512;
+    half.clamp(1024, 3072) as u32
+}
+
+// ---- typed Java options (ported from Settings.java, same rules) ----
+
+const TWO_WORD: &[&str] = &[
+    "--add-opens",
+    "--add-exports",
+    "--add-reads",
+    "--add-modules",
+    "--enable-native-access",
+    "--limit-modules",
+    "--patch-module",
+    "--upgrade-module-path",
+    "--module-path",
+    "-p",
+];
+const QUITS: &[&str] = &[
+    "-version",
+    "--version",
+    "-help",
+    "--help",
+    "-h",
+    "-?",
+    "-X",
+    "--help-extra",
+    "--dry-run",
+    "--list-modules",
+    "--describe-module",
+    "-d",
+    "--validate-modules",
+];
+
+/// Splits typed Java options at spaces; "double quotes" keep spaces inside one option (the quotes are dropped).
+pub fn split_args(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut arg = String::new();
+    let (mut quoted, mut any) = (false, false);
+    for c in text.chars() {
+        if c == '"' {
+            quoted = !quoted;
+            any = true;
+        } else if c.is_whitespace() && !quoted {
+            if any {
+                out.push(std::mem::take(&mut arg));
+            }
+            arg.clear();
+            any = false;
+        } else {
+            arg.push(c);
+            any = true;
+        }
+    }
+    if any {
+        out.push(arg);
+    }
+    out
+}
+
+fn is_class_path_opt(a: &str) -> bool {
+    a == "-cp" || a == "-classpath" || a == "--class-path" || a == "-jar"
+}
+
+pub fn ignored_arg(a: &str) -> bool {
+    a.starts_with("-Xmx")
+        || a.starts_with("-Xms")
+        || a == "-cp"
+        || a == "-classpath"
+        || a == "--class-path"
+        || a.starts_with("--class-path=")
+        || a == "-jar"
+        || !a.starts_with('-')
+        || QUITS.contains(&a)
+}
+
+fn joined(text: &str) -> Vec<String> {
+    let all = split_args(text);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let a = &all[i];
+        if TWO_WORD.contains(&a.as_str()) && i + 1 < all.len() && !all[i + 1].starts_with('-') {
+            let name = if a == "-p" { "--module-path" } else { a.as_str() };
+            out.push(format!("{name}={}", all[i + 1]));
+            i += 2;
+            continue;
+        }
+        if is_class_path_opt(a) && i + 1 < all.len() {
+            out.push(a.clone());
+            i += 2; // its value goes too (both left out)
+            continue;
+        }
+        out.push(a.clone());
+        i += 1;
+    }
+    out
+}
+
+/// A short warning naming every typed option Play leaves out, or "" when all are used.
+pub fn java_args_warning(text: &str) -> String {
+    let (mut memory, mut quits, mut class_path, mut other) = (vec![], vec![], vec![], vec![]);
+    for a in joined(text) {
+        if !ignored_arg(&a) {
+            continue;
+        }
+        if a.starts_with("-Xmx") || a.starts_with("-Xms") {
+            memory.push(a);
+        } else if QUITS.contains(&a.as_str()) {
+            quits.push(a);
+        } else if a.starts_with('-') {
+            class_path.push(a);
+        } else {
+            other.push(a);
+        }
+    }
+    let mut parts = vec![];
+    if !memory.is_empty() {
+        parts.push(format!("{}: memory is set with the RAM slider", memory.join(" ")));
+    }
+    if !quits.is_empty() {
+        parts.push(format!("{}: would stop the game from starting", quits.join(" ")));
+    }
+    if !class_path.is_empty() {
+        parts.push(format!("{}: the launcher sets the class path and main class", class_path.join(" ")));
+    }
+    if !other.is_empty() {
+        parts.push(format!("{}: Java options start with -", other.join(" ")));
+    }
+    if parts.is_empty() { String::new() } else { format!("Ignored: {}.", parts.join("; ")) }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub ram_mb: u32,
+    pub ram_default_mb: u32,
+    pub total_memory_mb: u64,
+    pub renderer: String,
+    pub version: String,
+    pub java_args: String,
+    pub java_args_warning: String,
+    pub on_launch: String,
+    pub discord_status: bool,
+    pub nv_optimize: bool,
+    pub custom_ms_app: bool,
+    pub launcher_dir: String,
+    pub game_dir: String,
+}
+
+pub fn view() -> SettingsView {
+    let s = Settings::load();
+    let version = crate::versions::GameVersion::of(&s.version_id());
+    SettingsView {
+        ram_mb: s.ram_mb(),
+        ram_default_mb: default_ram_mb(),
+        total_memory_mb: util::total_memory_mb(),
+        renderer: s.renderer().into(),
+        version: version.id.into(),
+        java_args: s.java_args_text(),
+        java_args_warning: java_args_warning(&s.java_args_text()),
+        on_launch: s.on_launch(),
+        discord_status: s.get("discordStatus", "true").trim() == "true",
+        nv_optimize: s.get("nvOptimize", "true").trim() == "true",
+        custom_ms_app: s.ms_client_id() != DEFAULT_MS_CLIENT_ID,
+        launcher_dir: util::root().display().to_string(),
+        game_dir: version.home(util::root()).join("game").display().to_string(),
+    }
+}
+
+/// The settings the window may change, each checked before it is written.
+pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
+    match key {
+        "ramMb" => {
+            let mb: u32 = value.parse().map_err(|_| "RAM must be a number of MB".to_string())?;
+            if !(1024..=16384).contains(&mb) || !mb.is_multiple_of(512) {
+                return Err("RAM must be 1 to 16 GB in 512 MB steps".into());
+            }
+            Settings::set("ramMb", &mb.to_string())
+        }
+        "renderer" => {
+            if value != "normal" && value != "vulkan" {
+                return Err("Unknown renderer".into());
+            }
+            Settings::set("renderer", value)
+        }
+        "mcVersion" => {
+            if crate::versions::GameVersion::known(value).is_none() {
+                return Err("Unknown Minecraft version".into());
+            }
+            Settings::set("mcVersion", value)
+        }
+        "javaArgs" => Settings::set("javaArgs", value.trim()),
+        "onLaunch" => {
+            if !["keep", "hide", "close"].contains(&value) {
+                return Err("Unknown choice".into());
+            }
+            Settings::set("onLaunch", value)
+        }
+        "discordStatus" | "nvOptimize" => {
+            if value != "true" && value != "false" {
+                return Err("Expected true or false".into());
+            }
+            Settings::set(key, value)
+        }
+        "seenChangelog" => Settings::set("seenChangelog", value),
+        _ => Err(format!("{key} cannot be changed here")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_args_rules() {
+        assert_eq!(split_args("-Da=\"x y\"  -Xmx2G"), vec!["-Da=x y", "-Xmx2G"]);
+        assert_eq!(joined("--add-opens java.base/java.lang=ALL-UNNAMED -cp foo -XX:+UseZGC"), vec![
+            "--add-opens=java.base/java.lang=ALL-UNNAMED",
+            "-cp",
+            "-XX:+UseZGC"
+        ]);
+        let w = java_args_warning("-Xmx4G -version foo");
+        assert!(w.contains("-Xmx4G: memory") && w.contains("-version: would stop") && w.contains("foo: Java options"));
+        assert_eq!(java_args_warning("-XX:+UseZGC"), "");
+    }
+}

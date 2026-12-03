@@ -1,0 +1,8 @@
+-Duser.language=en
+-XX:+UseG1GC
+-XX:+ParallelRefProcEnabled
+-XX:MaxGCPauseMillis=50
+-XX:+UnlockExperimentalVMOptions
+-XX:+DisableExplicitGC
+-Dfabric.fixPackageAccess=true
+-Dfabric.gameVersion=1.8.9

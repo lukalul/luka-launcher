@@ -1,0 +1,592 @@
+//! luka launcher (Tauri). The window is the web UI in `../src`; everything that touches files, the network or the game
+//! runs here and talks to the UI through the commands below and a few events:
+//!
+//! - `progress` `{status, fraction, phase}`: install and start progress (`phase`: idle, preparing, running)
+//! - `game-log` `[lines]`: launcher and game output in batches (secrets already taken out)
+//! - `notice` `{problem, after}`: a plain-words message that does not stop anything
+//! - `ms-code` `{code, url}`, `ms-status` text: Microsoft sign-in
+
+mod accounts;
+mod dev;
+mod diagnosis;
+mod game;
+mod install;
+mod manifest;
+mod msauth;
+mod props;
+mod report;
+mod scrub;
+mod selfupdate;
+mod settings;
+mod skins;
+mod util;
+mod versions;
+
+use serde::Serialize;
+use serde_json::Value;
+use settings::Settings;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+use util::Res;
+use versions::GameVersion;
+
+#[derive(Default)]
+struct AppState {
+    busy: AtomicBool,
+    ms_cancel: Arc<AtomicBool>,
+    manifest: Mutex<Option<Value>>,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ProgressEvent {
+    status: String,
+    fraction: f64,
+    phase: &'static str,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Notice {
+    problem: diagnosis::Problem,
+    after: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayResult {
+    status: String,
+    problem: Option<diagnosis::Problem>,
+    after: Option<String>,
+    crash: Option<String>,
+    offer_logs: bool,
+}
+
+fn emit_progress(app: &AppHandle, status: &str, fraction: f64, phase: &'static str) {
+    let _ = app.emit("progress", ProgressEvent { status: status.into(), fraction, phase });
+}
+
+/// A line for the window's log box (batched by the flusher) and for launcher.log.
+fn log_line(state: &AppState, line: &str, to_file: bool) {
+    if to_file {
+        util::log(line);
+    }
+    state.log.lock().unwrap().push(scrub::clean(line));
+}
+
+/// Sends buffered log lines to the window every 200 ms while `running` holds.
+fn start_log_flusher(app: AppHandle, buffer: Arc<Mutex<Vec<String>>>, running: Arc<AtomicBool>) {
+    std::thread::spawn(move || loop {
+        let alive = running.load(Ordering::SeqCst);
+        let batch: Vec<String> = std::mem::take(&mut *buffer.lock().unwrap());
+        if !batch.is_empty() {
+            let _ = app.emit("game-log", batch);
+        }
+        if !alive {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    });
+}
+
+// ---------------------------------------------------------------- info, settings, update list
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    version: String,
+    root: String,
+    total_memory_mb: u64,
+    vulkan_present: bool,
+    gpu: String,
+    seen_changelog: String,
+    java_launcher_present: bool,
+    /// 1.21.11 is offered (dev::offer_1211): the About page then credits its Vulkan renderer.
+    offer_1211: bool,
+    /// Started by the Java launcher right after it moved this player here (`--moved`): a one-time welcome.
+    moved: bool,
+}
+
+/// The skin of a Microsoft account as a data: URL (None: offline account, no skin, or Mojang down with no copy).
+#[tauri::command]
+async fn account_skin(uuid: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || skins::skin(&uuid)).await.ok().flatten()
+}
+
+#[tauri::command]
+async fn app_info() -> AppInfo {
+    tauri::async_runtime::spawn_blocking(|| {
+        let root = util::root();
+        AppInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            root: root.display().to_string(),
+            total_memory_mb: util::total_memory_mb(),
+            vulkan_present: diagnosis::vulkan_driver_present(),
+            gpu: diagnosis::gpu_name(),
+            seen_changelog: Settings::load().seen_changelog(),
+            java_launcher_present: root.parent().map(|p| p.join("app/luka-launcher.jar").is_file()).unwrap_or(false),
+            offer_1211: dev::offer_1211(),
+            moved: std::env::args().any(|a| a == "--moved"),
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tauri::command]
+fn get_settings() -> settings::SettingsView {
+    settings::view()
+}
+
+#[tauri::command]
+fn set_setting(key: String, value: String) -> Res<settings::SettingsView> {
+    settings::set_from_ui(&key, &value)?;
+    Ok(settings::view())
+}
+
+#[tauri::command]
+fn java_args_warning(text: String) -> String {
+    settings::java_args_warning(&text)
+}
+
+/// The saved list at once (no network), so the window has versions and notes while the fresh one loads.
+#[tauri::command]
+fn cached_manifest() -> Option<manifest::ManifestView> {
+    manifest::load_cached().map(|m| manifest::view(&m, true))
+}
+
+#[tauri::command]
+async fn load_manifest(state: tauri::State<'_, AppState>) -> Res<manifest::ManifestView> {
+    let loaded = tauri::async_runtime::spawn_blocking(manifest::load).await.map_err(|e| e.to_string())??;
+    let view = manifest::view(&loaded.json, loaded.from_cache);
+    *state.manifest.lock().unwrap() = Some(loaded.json);
+    Ok(view)
+}
+
+/// Picks the version the next Play starts: offered by the list, or already installed earlier.
+#[tauri::command]
+fn choose_version(id: String, state: tauri::State<'_, AppState>) -> Res<settings::SettingsView> {
+    let v = GameVersion::known(&id).ok_or("Unknown Minecraft version")?;
+    let offered = v.primary()
+        || state.manifest.lock().unwrap().as_ref().or(manifest::load_cached().as_ref()).map(|m| m["versions"][v.id].is_object()).unwrap_or(false)
+        || v.home(util::root()).join("installed.json").is_file();
+    if !offered {
+        return Err(format!("luka for Minecraft {} is not out yet.", v.id));
+    }
+    settings::set_from_ui("mcVersion", v.id)?;
+    Ok(settings::view())
+}
+
+/// Vulkan is refused (with the reason) on a PC without a Vulkan driver.
+#[tauri::command]
+fn choose_renderer(value: String) -> Result<settings::SettingsView, diagnosis::Problem> {
+    if value == "vulkan" && !diagnosis::vulkan_driver_present() {
+        let why = diagnosis::vulkan_unsupported();
+        util::log(&format!("{}: {}", why.title, why.help));
+        return Err(why);
+    }
+    settings::set_from_ui("renderer", &value).map_err(|e| diagnosis::Problem { title: e, help: String::new(), vulkan: false })?;
+    Ok(settings::view())
+}
+
+/// Updates this launcher from the list's `nextLauncher` entry (see selfupdate.rs): download, hash check, then the
+/// installer runs as a silent update and starts the new launcher; this one closes. Never while a game or install runs.
+#[tauri::command]
+async fn update_launcher(app: AppHandle, state: tauri::State<'_, AppState>) -> Res<String> {
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("luka is busy".into());
+    }
+    let manifest = state.manifest.lock().unwrap().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let m = manifest.ok_or("The update list is not loaded yet")?;
+        if selfupdate::available(&m).is_none() {
+            return Err("This launcher is up to date".to_string());
+        }
+        selfupdate::start(&m)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    state.busy.store(false, Ordering::SeqCst);
+    match &result {
+        Ok(version) => {
+            util::log(&format!("launcher update to {version} started; closing"));
+            let app2 = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(800));
+                app2.exit(0);
+            });
+        }
+        Err(e) => util::log(&format!("launcher update failed: {e}")),
+    }
+    result
+}
+
+// ---------------------------------------------------------------- accounts
+
+#[tauri::command]
+fn list_accounts() -> Res<Vec<accounts::AccountView>> {
+    accounts::ensure_one(&Settings::load().username())?;
+    accounts::list()
+}
+
+#[tauri::command]
+fn select_account(kind: String, uuid: String) -> Res<Vec<accounts::AccountView>> {
+    accounts::select(&kind, &uuid)?;
+    accounts::list()
+}
+
+#[tauri::command]
+fn remove_account(kind: String, uuid: String) -> Res<Vec<accounts::AccountView>> {
+    accounts::remove(&kind, &uuid)?;
+    accounts::list()
+}
+
+#[tauri::command]
+fn undo_remove_account(kind: String, uuid: String) -> Res<Vec<accounts::AccountView>> {
+    accounts::undo_remove(&kind, &uuid)?;
+    accounts::list()
+}
+
+#[tauri::command]
+fn add_offline_account(name: String) -> Res<Vec<accounts::AccountView>> {
+    accounts::add_offline(&name)?;
+    accounts::list()
+}
+
+#[derive(Serialize, Clone)]
+struct MsCode {
+    code: String,
+    url: String,
+}
+
+/// Microsoft sign-in: emits `ms-code` with the code to enter, waits, saves the account.
+#[tauri::command]
+async fn microsoft_sign_in(app: AppHandle, state: tauri::State<'_, AppState>) -> Res<Vec<accounts::AccountView>> {
+    let cancel = state.ms_cancel.clone();
+    cancel.store(false, Ordering::SeqCst);
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = Settings::load();
+        let live = s.ms_live_flow();
+        let auth = msauth::Auth::new(s.ms_client_id(), live);
+        let app2 = app.clone();
+        let session = auth.sign_in(
+            |code, url| {
+                let _ = app2.emit("ms-code", MsCode { code: code.into(), url: url.into() });
+                // with the default app the page opens with the code filled in; other apps are refused that shortcut
+                let page = if live { format!("{url}?otc={code}") } else { url.to_string() };
+                let _ = tauri_plugin_opener::open_url(page, None::<&str>);
+            },
+            &|text| {
+                let _ = app.emit("ms-status", text.to_string());
+            },
+            &cancel,
+        )?;
+        accounts::add_microsoft(&session.name, &session.uuid, &session.refresh_token)?;
+        accounts::list()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_microsoft_sign_in(state: tauri::State<'_, AppState>) {
+    state.ms_cancel.store(true, Ordering::SeqCst);
+}
+
+// ---------------------------------------------------------------- play
+
+/// Update check, install or mod sync, sign-in, then the game; waits for it to close and explains a failure.
+#[tauri::command]
+async fn play(app: AppHandle, state: tauri::State<'_, AppState>) -> Res<PlayResult> {
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("luka is already getting ready".into());
+    }
+    let log = state.log.clone();
+    let running = Arc::new(AtomicBool::new(true));
+    start_log_flusher(app.clone(), log.clone(), running.clone());
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let st = app2.state::<AppState>();
+        let out = run_play(&app2, &st);
+        if let Err(e) = &out {
+            log_line(&st, &format!("ERROR: {e}"), true);
+        }
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    running.store(false, Ordering::SeqCst);
+    state.busy.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+    }
+    emit_progress(&app, "", 0.0, "idle");
+    result
+}
+
+fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(Value, GameVersion)> {
+    let root = util::root();
+    let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
+    progress("Checking for updates", 0.005);
+    let loaded = manifest::load()?;
+    if loaded.from_cache {
+        log_line(st, "Could not reach client.luka.wtf; using the update list saved in the last day", true);
+    }
+    *st.manifest.lock().unwrap() = Some(loaded.json.clone());
+    let manifest = loaded.json;
+    let settings = Settings::load();
+    let v = GameVersion::of(&settings.version_id());
+    if !v.primary() && !manifest["versions"][v.id].is_object() && !v.home(root).join("installed.json").is_file() {
+        return Err(format!("luka for Minecraft {} is not out yet. Pick 1.8.9 to play.", v.id));
+    }
+    let retired = install::retire_mods(root, &v);
+    if retired > 0 {
+        log_line(st, &format!("Removed {retired} retired mod(s)"), true);
+    }
+    if settings.renderer() == "vulkan" && !diagnosis::vulkan_driver_present() {
+        settings::set_from_ui("renderer", "normal")?;
+        let why = diagnosis::vulkan_unsupported();
+        log_line(st, &format!("This PC has no Vulkan driver, using the Normal renderer. {}", why.help), true);
+        let _ = app.emit("notice", Notice { problem: why, after: Some("luka started the game with the Normal renderer.".into()) });
+    }
+    let renderer = Settings::load().renderer();
+    let p: &(dyn Fn(&str, f64) + Sync) = &progress;
+    if repair || !install::is_installed(root, &v) {
+        install::install(root, &v, &manifest, renderer, repair, p)?;
+    } else {
+        install::sync_mods(root, &v, &manifest, renderer, false, p)?;
+    }
+    Ok((manifest, v))
+}
+
+fn run_play(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
+    let root = util::root();
+    let (_manifest, v) = prepare_files(app, st, false)?;
+    let settings = Settings::load();
+    accounts::ensure_one(&settings.username())?;
+    let account = accounts::selected()?.ok_or("Add an account under Accounts first")?;
+    let mut id = game::Identity { name: account.name.clone(), uuid: account.uuid.clone(), access_token: "0".into(), user_type: "legacy".into() };
+    if account.microsoft() {
+        emit_progress(app, "Signing in", 0.01, "preparing");
+        let auth = msauth::Auth::new(settings.ms_client_id(), settings.ms_live_flow());
+        let session = auth.refresh(&account.refresh, &|t| emit_progress(app, t, 0.01, "preparing"))?;
+        accounts::update_microsoft(&account.uuid, &session.name, &session.refresh_token)?;
+        id = game::Identity { name: session.name, uuid: session.uuid, access_token: session.access_token, user_type: "msa".into() };
+    }
+    let java = install::find_usable_runtime(root).ok_or("Java is missing. Press Play again to download it.")?;
+    let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
+    let logf = |line: &str| log_line(st, line, true);
+    let prepared = game::prepare(root, &v, &settings, &id, &java, &progress, &logf)?;
+    log_line(st, &format!("Command: {}", game::printable(&prepared.command, &id.access_token)), true);
+    if std::env::var("LUKA_NEXT_AUTOTEST").as_deref() == Ok("dryrun") {
+        return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false });
+    }
+    let buffer = st.log.clone();
+    let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| buffer.lock().unwrap().push(line));
+    let started = util::now_ms();
+    let running = game::start(&prepared, on_line)?;
+    emit_progress(app, "Playing", 1.0, "running");
+    match settings.on_launch().as_str() {
+        "hide" => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.hide();
+            }
+        }
+        "close" => {
+            // like the Java launcher: the launcher's work is done once the game runs
+            util::log("Game started; closing the launcher (Settings: when the game starts, close)");
+            std::thread::sleep(Duration::from_millis(500));
+            app.exit(0);
+        }
+        _ => {}
+    }
+    let (code, tail) = running.wait();
+    scrub::scrub_game_folder(&prepared.game_dir); // a Java crash file lists the whole command line, token included
+    log_line(st, &format!("Game closed (exit code {code})"), true);
+    Ok(after_game(st, &prepared.game_dir, code, &tail, started))
+}
+
+/// What the closed game means: a clean close, a known problem in plain words, a Vulkan start failure (switch to
+/// Normal), Windows blocking the renderer, or a crash that offers Send logs.
+fn after_game(st: &AppState, game_dir: &std::path::Path, code: i32, tail: &str, started: u128) -> PlayResult {
+    let settings = Settings::load();
+    if code != 0 {
+        *report::LAST_CONSOLE.lock().unwrap() = tail.to_string();
+    }
+    let blocked = code != 0 && diagnosis::is_windows_blocked(game_dir, started);
+    let early = if code != 0 && !blocked { diagnosis::explain(game_dir, started, tail) } else { None };
+    let quick = util::now_ms().saturating_sub(started) < 45_000;
+    if code != 0 && settings.renderer() == "vulkan" && quick && !game::game_got_going(game_dir) && early.as_ref().map(|p| p.vulkan).unwrap_or(true) {
+        let _ = settings::set_from_ui("renderer", "normal");
+        let why = if blocked { diagnosis::windows_blocked() } else { early.unwrap_or_else(diagnosis::vulkan_start_failed) };
+        log_line(st, &format!("{}: {}", why.title, why.help), true);
+        return PlayResult {
+            status: format!("{}, so luka switched to Normal. Press Play.", why.title),
+            after: if blocked { None } else { Some("luka switched you to the Normal renderer. Press Play.".into()) },
+            problem: Some(why),
+            crash: None,
+            offer_logs: false,
+        };
+    }
+    if blocked {
+        return PlayResult { status: "Windows blocked a game file".into(), problem: Some(diagnosis::windows_blocked()), after: None, crash: None, offer_logs: false };
+    }
+    let crash = diagnosis::crash_of(game_dir, code, started);
+    let why = if crash.is_some() { early } else { None };
+    if let Some(c) = &crash {
+        log_line(st, &format!("The game crashed ({c})"), true);
+    }
+    if let Some(w) = &why {
+        log_line(st, &format!("{}: {}", w.title, w.help), true);
+        return PlayResult { status: format!("{} - see the log", w.title), problem: why, after: None, crash, offer_logs: true };
+    }
+    let own_args = !settings.java_args_text().is_empty();
+    if code != 0 && own_args {
+        log_line(st, "The game stopped with Java arguments from Settings in use: clear them if it keeps happening.", true);
+    }
+    let status = if code == 0 && crash.is_none() {
+        "Game closed".to_string()
+    } else {
+        format!("Exit code {code}.{}", if own_args { " If it keeps happening, clear Java arguments in Settings." } else { "" })
+    };
+    PlayResult { status, problem: None, after: None, offer_logs: crash.is_some(), crash }
+}
+
+/// Repair: the same install, hashing every file it has a hash for.
+#[tauri::command]
+async fn repair(app: AppHandle, state: tauri::State<'_, AppState>) -> Res<String> {
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("luka is busy".into());
+    }
+    let running = Arc::new(AtomicBool::new(true));
+    start_log_flusher(app.clone(), state.log.clone(), running.clone());
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let st = app2.state::<AppState>();
+        let r = prepare_files(&app2, &st, true).map(|(_, v)| format!("Minecraft {} and luka's files are repaired", v.id));
+        if let Err(e) = &r {
+            log_line(&st, &format!("Repair failed: {e}"), true);
+        }
+        r
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    running.store(false, Ordering::SeqCst);
+    state.busy.store(false, Ordering::SeqCst);
+    emit_progress(&app, "", 0.0, "idle");
+    result
+}
+
+// ---------------------------------------------------------------- logs, folders, links
+
+#[tauri::command]
+fn log_parts() -> Vec<(String, String)> {
+    report::PARTS.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect()
+}
+
+/// Builds the report without sending it (what would go, and its size).
+#[tauri::command]
+async fn preview_logs(parts: Vec<String>) -> Res<report::Built> {
+    tauri::async_runtime::spawn_blocking(move || report::build("", &parts).map(|(_, b)| b)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn send_logs(note: String, parts: Vec<String>, crash: bool) -> Res<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (zip, built) = report::build(&note, &parts)?;
+        util::log(&format!("Send logs: {} file(s), {} bytes", built.files.len(), built.bytes));
+        let id = report::send(zip, crash)?;
+        util::log(&format!("Send logs: report {id}"));
+        Ok(id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_folder(which: String) -> Res<()> {
+    let root = util::root();
+    let path = match which.as_str() {
+        "game" => GameVersion::of(&Settings::load().version_id()).home(root).join("game"),
+        "launcher" => root.to_path_buf(),
+        _ => return Err("Unknown folder".into()),
+    };
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Opens a link in the browser; only luka's own pages and the sign-in pages.
+#[tauri::command]
+fn open_link(url: String) -> Res<()> {
+    const ALLOWED: &[&str] = &[
+        "https://luka.wtf",
+        "https://client.luka.wtf",
+        "https://github.com/lukalul/",
+        "https://www.microsoft.com/link",
+        "https://microsoft.com/link",
+        "https://login.live.com/",
+        "https://www.minecraft.net/",
+    ];
+    if !ALLOWED.iter().any(|a| url.starts_with(a)) {
+        return Err("That link is not one luka opens".into());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Test hooks for scripted runs (never set for players): `LUKA_NEXT_PAGE` opens a screen, `LUKA_NEXT_AUTOTEST=play`
+/// presses Play once the window is up, `LUKA_NEXT_DEMO` puts the window in a state for screenshots (see README).
+#[tauri::command]
+fn dev_hooks() -> (Option<String>, Option<String>, Option<String>) {
+    (std::env::var("LUKA_NEXT_PAGE").ok(), std::env::var("LUKA_NEXT_AUTOTEST").ok(), std::env::var("LUKA_NEXT_DEMO").ok())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            get_settings,
+            set_setting,
+            java_args_warning,
+            cached_manifest,
+            load_manifest,
+            choose_version,
+            choose_renderer,
+            list_accounts,
+            select_account,
+            remove_account,
+            undo_remove_account,
+            add_offline_account,
+            microsoft_sign_in,
+            cancel_microsoft_sign_in,
+            play,
+            repair,
+            log_parts,
+            preview_logs,
+            send_logs,
+            open_folder,
+            open_link,
+            update_launcher,
+            account_skin,
+            dev_hooks
+        ])
+        .setup(|_| {
+            if let Ok(t) = std::fs::read_to_string(util::root().join("launcher.log")) {
+                if crate::scrub::clean(&t) != t {
+                    crate::scrub::scrub_file(&util::root().join("launcher.log"));
+                }
+            }
+            util::log(&format!("luka launcher (next) {} started, folder {}", env!("CARGO_PKG_VERSION"), util::root().display()));
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running the luka launcher");
+}
