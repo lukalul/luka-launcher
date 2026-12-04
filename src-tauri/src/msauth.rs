@@ -14,6 +14,42 @@ const LIVE: &str = "https://login.live.com/";
 const LIVE_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
 /// How long the device-code poll keeps waiting through invalid_grant answers (see `sign_in`).
 const INVALID_GRANT_LIMIT: Duration = Duration::from_secs(180);
+/// Where Microsoft's sign-in page sends the launcher's window when it is done (see `Auth::authorize_url`).
+pub const DESKTOP_REDIRECT: &str = "https://login.live.com/oauth20_desktop.srf";
+
+fn form_escape(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn form_unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                match std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or(()) {
+                    Ok(v) => {
+                        out.push(v);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 pub struct Session {
     pub name: String,
@@ -193,6 +229,60 @@ impl Auth {
             }
         }
         Err("The code expired. Start the sign-in again.".into())
+    }
+
+    /// True when `sign_in_window` can be used (only the login.live.com app has the desktop redirect page).
+    pub fn has_window_flow(&self) -> bool {
+        self.live && !self.client_id.trim().is_empty()
+    }
+
+    /// Microsoft's own sign-in page for the launcher's window (2026-12-05, owner relaying a player: "I tried signing in
+    /// through microsoft.com/link and when it said I was signed in, nothing changed"). The code page at microsoft.com/link
+    /// says "signed in" without ever showing the "Let this app access your info?" page, so an account that never allowed
+    /// this app keeps getting invalid_grant ("user interaction is required ... grant the client application access").
+    /// This page asks for that permission like the official launcher's sign-in window does, then sends the window to
+    /// `DESKTOP_REDIRECT` with `?code=` (or `?error=`).
+    pub fn authorize_url(&self) -> String {
+        let scope = std::env::var("LUKA_MS_TEST_SCOPE").unwrap_or_else(|_| self.scope().to_string());
+        format!(
+            "{LIVE}oauth20_authorize.srf?client_id={}&response_type=code&scope={}&redirect_uri={}&prompt=select_account",
+            form_escape(&self.client_id),
+            form_escape(&scope),
+            form_escape(DESKTOP_REDIRECT)
+        )
+    }
+
+    /// Finishes the window sign-in with the address the window was sent to (`DESKTOP_REDIRECT?code=...`).
+    pub fn sign_in_redirect(&self, redirect: &str, status: &dyn Fn(&str)) -> Res<Session> {
+        let query = redirect.split_once('?').map(|(_, q)| q.split('#').next().unwrap_or("")).unwrap_or("");
+        let param = |name: &str| {
+            query.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                (k == name).then(|| form_unescape(v))
+            })
+        };
+        if let Some(code) = param("code").filter(|c| !c.is_empty()) {
+            status("Signing in to Microsoft");
+            let answer = post_form(&self.token_url(), &[
+                ("client_id", self.client_id.as_str()),
+                ("code", code.as_str()),
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", DESKTOP_REDIRECT),
+                ("scope", self.scope()),
+            ])?;
+            let Some(access) = answer["access_token"].as_str() else {
+                util::log(&format!("sign-in window: code exchange refused ({})", util::s(&answer["error"])));
+                return Err(format!("Microsoft refused the sign-in ({}). Try again.", util::s(&answer["error"])));
+            };
+            return self.finish(access, answer["refresh_token"].as_str().unwrap_or(""), status);
+        }
+        let error = param("error").unwrap_or_default();
+        util::log(&format!("sign-in window: Microsoft answered {error}"));
+        Err(match error.as_str() {
+            "access_denied" => "You pressed No on Microsoft's page, so luka can't sign in. Try again and press Yes.".into(),
+            "" => "Microsoft's page closed without signing in. Try again.".into(),
+            _ => format!("Microsoft could not sign you in ({error}): {}", param("error_description").unwrap_or_default()),
+        })
     }
 
     /// Signs in again silently with a stored refresh token.

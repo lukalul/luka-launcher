@@ -35,7 +35,8 @@ For tests point it somewhere else:
 | `LUKA_NEXT_SIMULATE=novulkan` | pretends the PC has no Vulkan driver |
 | `--moved` | set by the Java launcher after it moved a player here: one welcome notification |
 | `LUKA_NEXT_PAGE=home\|news\|settings\|accounts` | opens that screen (screenshots) |
-| `LUKA_NEXT_AUTOTEST=play` | presses Play once the window is up (scripted end-to-end runs) |
+| `LUKA_NEXT_AUTOTEST=play\|signin` | presses Play, or opens Microsoft sign-in, once the window is up (scripted end-to-end runs) |
+| `LUKA_MS_TEST_SCOPE=<scope>` | asks Microsoft's sign-in window for that scope; a made-up one makes Microsoft answer at once with an error, which tests that the window catches the answer |
 | `LUKA_NEXT_DEMO=<state>` | screenshot states: `toasts` (four notifications stacked), `error` (a long error with Show log), `offline:<text>` (Accounts with the name field filled in, e.g. `offline:ab`), `add:<name>` (adds that offline name through the real path), `switcher` (sidebar account menu open), `about` (Settings scrolled to the end). In `npm run dev` the same works as `?demo=<state>` |
 | `LUKA_TEST_UPDATE_JSON=<file>` | `cargo test`: also checks a saved real `update.json` against the release key |
 

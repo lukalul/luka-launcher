@@ -78,6 +78,7 @@ class AppStore {
     if (page && ["home", "news", "settings", "accounts"].includes(page)) this.page = page as Page;
     if (action === "play" || action === "dryrun") setTimeout(() => this.play(), 1500);
     if (action === "repair") setTimeout(() => this.repair(), 1500);
+    if (action === "signin") setTimeout(() => this.signInMicrosoft(), 1500);
     if (demo) this.demo(demo);
   }
 

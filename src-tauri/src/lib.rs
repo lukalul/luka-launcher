@@ -272,6 +272,16 @@ async fn microsoft_sign_in(app: AppHandle, state: tauri::State<'_, AppState>) ->
         let s = Settings::load();
         let live = s.ms_live_flow();
         let auth = msauth::Auth::new(s.ms_client_id(), live);
+        if auth.has_window_flow() {
+            match sign_in_window(&app, &auth, &cancel) {
+                Ok(session) => {
+                    accounts::add_microsoft(&session.name, &session.uuid, &session.refresh_token)?;
+                    return accounts::list();
+                }
+                Err(WindowSignIn::Failed(e)) => return Err(e),
+                Err(WindowSignIn::NoWindow(e)) => util::log(&format!("sign-in window could not open ({e}), using a code")),
+            }
+        }
         let app2 = app.clone();
         let session = auth.sign_in(
             |code, url| {
@@ -290,6 +300,73 @@ async fn microsoft_sign_in(app: AppHandle, state: tauri::State<'_, AppState>) ->
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+enum WindowSignIn {
+    /// The window could not be made: sign in with a code instead.
+    NoWindow(String),
+    Failed(String),
+}
+
+/// Microsoft's sign-in page in a launcher window (see `msauth::Auth::authorize_url` for why not microsoft.com/link).
+/// The window gets no launcher commands (capabilities only cover "main"); it is watched until Microsoft sends it to
+/// `DESKTOP_REDIRECT`, which is never loaded.
+fn sign_in_window(app: &AppHandle, auth: &msauth::Auth, cancel: &AtomicBool) -> Result<msauth::Session, WindowSignIn> {
+    use std::sync::mpsc;
+    const LABEL: &str = "microsoft";
+    if let Some(old) = app.get_webview_window(LABEL) {
+        let _ = old.destroy();
+    }
+    let url: tauri::Url = auth.authorize_url().parse().map_err(|e| WindowSignIn::NoWindow(format!("{e}")))?;
+    let (tx, rx) = mpsc::channel::<Option<String>>();
+    let (on_nav, on_load) = (tx.clone(), tx.clone());
+    let done = |u: &str| u.starts_with(msauth::DESKTOP_REDIRECT);
+    let window = tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::External(url))
+        .title("Sign in with Microsoft")
+        .inner_size(520.0, 680.0)
+        .center()
+        .incognito(true)
+        .on_navigation(move |u| {
+            if done(u.as_str()) {
+                let _ = on_nav.send(Some(u.to_string()));
+                return false;
+            }
+            true
+        })
+        .on_page_load(move |_, payload| {
+            if done(payload.url().as_str()) {
+                let _ = on_load.send(Some(payload.url().to_string()));
+            }
+        })
+        .build()
+        .map_err(|e| WindowSignIn::NoWindow(e.to_string()))?;
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            let _ = tx.send(None);
+        }
+    });
+    util::log("sign-in: Microsoft window opened");
+    let _ = app.emit("ms-status", "Sign in in the Microsoft window that opened".to_string());
+    let redirect = loop {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = window.destroy();
+            return Err(WindowSignIn::Failed("Sign-in cancelled".into()));
+        }
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(Some(u)) => break u,
+            Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                util::log("sign-in window: closed by the player");
+                return Err(WindowSignIn::Failed("You closed Microsoft's window before signing in. Press Try again.".into()));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    let _ = window.destroy();
+    let app2 = app.clone();
+    auth.sign_in_redirect(&redirect, &move |text| {
+        let _ = app2.emit("ms-status", text.to_string());
+    })
+    .map_err(WindowSignIn::Failed)
 }
 
 #[tauri::command]
