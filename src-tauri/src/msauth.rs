@@ -12,6 +12,8 @@ const TENANT: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
 const SCOPE: &str = "XboxLive.signin offline_access";
 const LIVE: &str = "https://login.live.com/";
 const LIVE_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
+/// How long the device-code poll keeps waiting through invalid_grant answers (see `sign_in`).
+const INVALID_GRANT_LIMIT: Duration = Duration::from_secs(180);
 
 pub struct Session {
     pub name: String,
@@ -144,6 +146,12 @@ impl Auth {
         prompt(user_code, url);
         let deadline = Instant::now() + Duration::from_secs(expires);
         let token_url = self.token_url();
+        // 2026-12-05 (players on Windows and Linux: "Sign-in failed: invalid_grant" right after pressing Yes on Microsoft's
+        // page): while a new player is still on the "Let this app access your info?" page, login.live.com answers the poll
+        // with invalid_grant ("user interaction is required ... grant the client application access") instead of
+        // authorization_pending. Accounts that allowed the app before never see that page, so it worked for them. The poll
+        // now keeps waiting through it; only an invalid_grant that lasts INVALID_GRANT_LIMIT is a real refusal.
+        let mut refused_since: Option<Instant> = None;
         while Instant::now() < deadline {
             for _ in 0..interval * 10 {
                 if cancelled.load(Ordering::SeqCst) {
@@ -160,6 +168,21 @@ impl Auth {
                 return self.finish(access, answer["refresh_token"].as_str().unwrap_or(""), status);
             }
             let error = util::s(&answer["error"]);
+            if error == "invalid_grant" {
+                let since = *refused_since.get_or_insert_with(|| {
+                    util::log("sign-in token poll: invalid_grant (the player is still on Microsoft's page), waiting");
+                    status("Finish on Microsoft's page: press Yes to let luka sign in");
+                    Instant::now()
+                });
+                if since.elapsed() < INVALID_GRANT_LIMIT {
+                    continue;
+                }
+                util::log("sign-in token poll: invalid_grant did not clear");
+                return Err("Microsoft did not let luka sign in. Open account.microsoft.com in your browser, finish any \
+                            security check it asks for, then sign in again."
+                    .into());
+            }
+            refused_since = None;
             if !error.is_empty() && error != "authorization_pending" && error != "slow_down" {
                 util::log(&format!("sign-in token poll error: {error}"));
                 return Err(match error.as_str() {
