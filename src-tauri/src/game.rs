@@ -191,7 +191,7 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
             }
             c.push(filled);
         }
-        c.push(format!("-Xms{ram}m"));
+        c.push(format!("-Xms{}m", crate::settings::start_heap_mb(ram)));
         c.push(format!("-Xmx{ram}m"));
         c.push("-XX:MetaspaceSize=256m".into());
         c.push("-XX:ReservedCodeCacheSize=512m".into());
@@ -238,10 +238,14 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
             }
             c.push(arg);
         }
-        c.push(format!("-Xms{ram}m"));
+        c.push(format!("-Xms{}m", crate::settings::start_heap_mb(ram)));
         c.push(format!("-Xmx{ram}m"));
         c.push(format!("-Djava.library.path={}", natives.display()));
         luka_properties(&mut c, root);
+        if settings.no_hit_delay() {
+            // Settings > No hit delay: the only place a player turns the 1.8.9 miss penalty off (Envoy's CombatState)
+            c.push("-Dluka.noHitDelay=true".into());
+        }
         if renderer_dir.is_dir() {
             c.push(format!("-Dfabric.addMods={}", renderer_dir.display()));
         }

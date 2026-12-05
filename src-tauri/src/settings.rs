@@ -71,6 +71,12 @@ impl Settings {
         if v == "hide" || v == "close" { v.to_string() } else { "keep".into() }
     }
 
+    /// "No hit delay" (2026-12-05, owner): removing the 1.8.9 miss penalty is chosen only here (or by a server's Apollo
+    /// settings), not in the game; passed to the game as -Dluka.noHitDelay. Off unless set.
+    pub fn no_hit_delay(&self) -> bool {
+        self.values.get_or("noHitDelay", "false").trim() == "true"
+    }
+
     pub fn java_args_text(&self) -> String {
         self.values.get_or("javaArgs", "").trim().to_string()
     }
@@ -97,14 +103,30 @@ impl Settings {
     }
 }
 
+/// Below this much memory a PC counts as small: 8 GB laptops, whose built-in graphics also take their memory from it.
+const SMALL_PC_MB: u64 = 12 * 1024;
+
 /// RAM for a player who never moved the slider: 3 GB, but at most half of this PC's memory in 512 MB steps, at least 1 GB.
+/// A small PC gets 2 GB (2026-12-05, report 3WPYCYK5: Pentium N6000 + Intel UHD, 8 GB, 3 GB set; the graphics driver ran
+/// out of memory while the game was running).
 pub fn default_ram_mb() -> u32 {
     let total = util::total_memory_mb();
     if total == 0 {
         return 3072;
     }
     let half = total / 2 / 512 * 512;
-    half.clamp(1024, 3072) as u32
+    let cap = if total < SMALL_PC_MB { 2048 } else { 3072 };
+    half.clamp(1024, cap) as u32
+}
+
+/// The heap the game takes at start (-Xms). The whole RAM setting on most PCs (no pauses while the heap grows), but on a
+/// small PC at most 1 GB, so the rest stays free for Windows and the graphics driver until the game needs it.
+pub fn start_heap_mb(ram: u32) -> u32 {
+    start_heap_for(ram, util::total_memory_mb())
+}
+
+fn start_heap_for(ram: u32, total_mb: u64) -> u32 {
+    if total_mb > 0 && total_mb < SMALL_PC_MB { ram.min(1024) } else { ram }
 }
 
 // ---- typed Java options (ported from Settings.java, same rules) ----
@@ -248,6 +270,7 @@ pub struct SettingsView {
     pub on_launch: String,
     pub discord_status: bool,
     pub nv_optimize: bool,
+    pub no_hit_delay: bool,
     pub custom_ms_app: bool,
     pub launcher_dir: String,
     pub game_dir: String,
@@ -267,6 +290,7 @@ pub fn view() -> SettingsView {
         on_launch: s.on_launch(),
         discord_status: s.get("discordStatus", "true").trim() == "true",
         nv_optimize: s.get("nvOptimize", "true").trim() == "true",
+        no_hit_delay: s.no_hit_delay(),
         custom_ms_app: s.ms_client_id() != DEFAULT_MS_CLIENT_ID,
         launcher_dir: util::root().display().to_string(),
         game_dir: version.home(util::root()).join("game").display().to_string(),
@@ -302,7 +326,7 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
             }
             Settings::set("onLaunch", value)
         }
-        "discordStatus" | "nvOptimize" => {
+        "discordStatus" | "nvOptimize" | "noHitDelay" => {
             if value != "true" && value != "false" {
                 return Err("Expected true or false".into());
             }
@@ -328,5 +352,13 @@ mod tests {
         let w = java_args_warning("-Xmx4G -version foo");
         assert!(w.contains("-Xmx4G: memory") && w.contains("-version: would stop") && w.contains("foo: Java options"));
         assert_eq!(java_args_warning("-XX:+UseZGC"), "");
+    }
+
+    #[test]
+    fn start_heap_on_small_pcs() {
+        assert_eq!(start_heap_for(3072, 7939), 1024);
+        assert_eq!(start_heap_for(768, 7939), 768);
+        assert_eq!(start_heap_for(3072, 16_000), 3072);
+        assert_eq!(start_heap_for(3072, 0), 3072);
     }
 }

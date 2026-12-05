@@ -27,6 +27,7 @@ export interface SettingsView {
   onLaunch: "keep" | "hide" | "close";
   discordStatus: boolean;
   nvOptimize: boolean;
+  noHitDelay: boolean;
   customMsApp: boolean;
   launcherDir: string;
   gameDir: string;

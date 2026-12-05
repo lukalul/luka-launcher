@@ -24,6 +24,7 @@ const settings = {
   onLaunch: "keep",
   discordStatus: true,
   nvOptimize: true,
+  noHitDelay: false,
   customMsApp: false,
   launcherDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka",
   gameDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka\\game",
@@ -111,7 +112,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     }),
     get_settings: () => ({ ...settings }),
     set_setting: () => {
-      (settings as Record<string, unknown>)[a.key as string] = a.key === "ramMb" ? Number(a.value) : a.value;
+      (settings as Record<string, unknown>)[a.key as string] =
+        a.key === "ramMb" ? Number(a.value) : a.value === "true" ? true : a.value === "false" ? false : a.value;
       return { ...settings };
     },
     java_args_warning: () => ((a.text as string).includes("-Xmx") ? "Ignored: -Xmx4G: memory is set with the RAM slider." : ""),

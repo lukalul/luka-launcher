@@ -62,6 +62,12 @@ fn any(t: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| t.contains(n))
 }
 
+/// Whether the text holds "vkresult <code>" with exactly that number (so -1 does not match -11).
+fn result_code(t: &str, code: i32) -> bool {
+    let needle = format!("vkresult {code}");
+    t.match_indices(&needle).any(|(i, _)| !t[i + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// The matching itself, kept apart so it can be checked without a game.
 pub fn matches(text: &str) -> Option<Problem> {
     let t = text.to_lowercase();
@@ -91,6 +97,16 @@ pub fn matches(text: &str) -> Option<Problem> {
             "Your graphics card ran out of memory",
             "Your graphics card ran out of its own memory. Lower the render distance or use a smaller resource pack, \
              and close other games or video apps.",
+            false,
+        );
+    }
+    // report 3WPYCYK5 (2026-12-05): "vkCreateImage failed with VkResult -1" on an 8 GB laptop with Intel UHD graphics,
+    // whose driver takes its memory from the PC's own memory
+    if result_code(&t, -1) || t.contains("vk_error_out_of_host_memory") {
+        return problem(
+            "This PC ran out of memory",
+            "The graphics driver could not get memory from this PC. Lower RAM in Settings to 2 GB (that is plenty for \
+             1.8.9), close programs you do not need such as browsers, then press Play.",
             false,
         );
     }
@@ -337,6 +353,9 @@ mod tests {
         assert!(matches("Error: Could not reserve enough space for 4194304KB object heap").is_some());
         assert!(matches("vkCreateDevice failed with VkResult -7").unwrap().vulkan);
         assert!(matches("Exception in thread main java.lang.OutOfMemoryError: Java heap space").is_some());
+        let host = matches("Render thread failed: vkCreateImage failed with VkResult -1").unwrap();
+        assert_eq!(host.title, "This PC ran out of memory");
+        assert!(matches("vkCreateImage failed with VkResult -11").map_or(true, |p| p.title != host.title));
         assert!(matches("all fine").is_none());
         assert!(matches("java.util.zip.ZipException in FastPacks").is_none());
     }

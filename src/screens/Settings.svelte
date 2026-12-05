@@ -50,6 +50,7 @@
   }
 
   const setLaunch = (v: string) => save("onLaunch", v, "when the game starts");
+  const setHitDelay = (v: string) => save("noHitDelay", v, "No hit delay");
 
   const open = (which: "game" | "launcher") =>
     api.openFolder(which).catch((e) => notify({ kind: "error", title: `Could not open the ${which} folder`, detail: message(e) }));
@@ -110,6 +111,24 @@
         {#if argsWarning}
           <p class="note warn">{argsWarning}</p>
         {/if}
+
+        <div class="row">
+          <div class="label">
+            <span class="title">No hit delay</span>
+            <span class="desc">1.8.9 only. Removes the short delay after a hit that misses. Some servers turn it on for everyone; others may see it as unfair. Takes effect the next time you press Play.</span>
+          </div>
+          <div class="control">
+            <Segmented
+              label="No hit delay"
+              options={[
+                { value: "false", label: "Off" },
+                { value: "true", label: "On" },
+              ]}
+              value={s.noHitDelay ? "true" : "false"}
+              onchange={setHitDelay}
+            />
+          </div>
+        </div>
       </div>
 
       <div class="group">
