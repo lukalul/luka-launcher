@@ -21,6 +21,7 @@ mod settings;
 mod skins;
 mod util;
 mod versions;
+mod webview_guard;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -655,7 +656,7 @@ pub fn run() {
             account_skin,
             dev_hooks
         ])
-        .setup(|_| {
+        .setup(|app| {
             selfupdate::clean_old_copy();
             if let Ok(t) = std::fs::read_to_string(util::root().join("launcher.log")) {
                 if crate::scrub::clean(&t) != t {
@@ -663,6 +664,16 @@ pub fn run() {
                 }
             }
             util::log(&format!("luka launcher (next) {} started, folder {}", env!("CARGO_PKG_VERSION"), util::root().display()));
+            // luka (2026-12-05): the window is made here instead of from tauri.conf.json ("create": false), so it can
+            // draw without the graphics card after WebView2's GPU process kept dying (webview_guard.rs)
+            let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("no main window in tauri.conf.json")?;
+            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+            if webview_guard::software() {
+                util::log("window view: drawing without the graphics card (webview-no-gpu)");
+                builder = builder.additional_browser_args(&format!("{} --disable-gpu", webview_guard::DEFAULT_ARGS));
+            }
+            let window = builder.build()?;
+            webview_guard::watch(&window);
             Ok(())
         })
         .run(tauri::generate_context!())

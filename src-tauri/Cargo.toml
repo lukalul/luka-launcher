@@ -1,6 +1,6 @@
 [package]
 name = "luka-launcher-next"
-version = "2.0.2"
+version = "2.0.3"
 description = "luka launcher (Tauri)"
 edition = "2021"
 publish = false
@@ -32,6 +32,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation", "Win32_Foundation"] }
+webview2-com = "0.39"
 
 [target.'cfg(unix)'.dependencies]
 tar = "0.4"
