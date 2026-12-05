@@ -1,6 +1,6 @@
 [package]
 name = "luka-launcher-next"
-version = "2.0.3"
+version = "2.0.4"
 description = "luka launcher (Tauri)"
 edition = "2021"
 publish = false
