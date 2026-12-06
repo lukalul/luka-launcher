@@ -674,6 +674,24 @@ pub fn run() {
             }
             let window = builder.build()?;
             webview_guard::watch(&window);
+            // luka (2026-12-06): the window starts hidden and the page shows it after its first paint (no white flash).
+            // On Linux WebKitGTK never paints a hidden window, so that first paint never came and the launcher ran
+            // with no window at all (Linux player report): show it at once there; the dark window background
+            // (#0C0910) covers the moment before the page draws.
+            #[cfg(target_os = "linux")]
+            {
+                let _ = window.show();
+            }
+            // and on every system: if the page has not shown the window after a few seconds (a script error, a stuck
+            // view), show it anyway so the player is never left with a launcher that runs without a window
+            let late = window.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                if !late.is_visible().unwrap_or(true) {
+                    util::log("window: the page had not shown the window after 4 s; showing it");
+                    let _ = late.show();
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())
