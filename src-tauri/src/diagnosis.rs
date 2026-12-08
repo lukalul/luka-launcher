@@ -100,7 +100,7 @@ pub fn matches(text: &str) -> Option<Problem> {
             false,
         );
     }
-    // report 3WPYCYK5 (2026-12-05): "vkCreateImage failed with VkResult -1" on an 8 GB laptop with Intel UHD graphics,
+    // "vkCreateImage failed with VkResult -1" on an 8 GB laptop with Intel UHD graphics,
     // whose driver takes its memory from the PC's own memory
     if result_code(&t, -1) || t.contains("vk_error_out_of_host_memory") {
         return problem(

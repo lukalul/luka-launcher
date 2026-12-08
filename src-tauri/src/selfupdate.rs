@@ -1,4 +1,4 @@
-//! The launcher's own updates. Linux (2026-12-04, owner: Linux players get the new launcher too): the list's
+//! The launcher's own updates. Linux: the list's
 //! `nextLauncherLinux` entry names a .tar.gz (the `luka` program and its icon in one folder); it is checked the same way,
 //! unpacked beside the running copy, the folders are swapped and the new copy is started.
 //! Windows: the signed update list's `nextLauncher` entry names this launcher's installer:

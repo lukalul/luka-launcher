@@ -71,7 +71,7 @@ impl Settings {
         if v == "hide" || v == "close" { v.to_string() } else { "keep".into() }
     }
 
-    /// "No hit delay" (2026-12-05, owner): removing the 1.8.9 miss penalty is chosen only here (or by a server's Apollo
+    /// "No hit delay": removing the 1.8.9 miss penalty is chosen only here (or by a server's Apollo
     /// settings), not in the game; passed to the game as -Dluka.noHitDelay. Off unless set.
     pub fn no_hit_delay(&self) -> bool {
         self.values.get_or("noHitDelay", "false").trim() == "true"
@@ -107,7 +107,7 @@ impl Settings {
 const SMALL_PC_MB: u64 = 12 * 1024;
 
 /// RAM for a player who never moved the slider: 3 GB, but at most half of this PC's memory in 512 MB steps, at least 1 GB.
-/// A small PC gets 2 GB (2026-12-05, report 3WPYCYK5: Pentium N6000 + Intel UHD, 8 GB, 3 GB set; the graphics driver ran
+/// A small PC gets 2 GB (a Pentium N6000 with Intel UHD graphics and 8 GB of RAM, given 3 GB, had its graphics driver run
 /// out of memory while the game was running).
 pub fn default_ram_mb() -> u32 {
     let total = util::total_memory_mb();

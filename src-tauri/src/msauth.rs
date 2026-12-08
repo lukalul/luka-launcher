@@ -182,8 +182,8 @@ impl Auth {
         prompt(user_code, url);
         let deadline = Instant::now() + Duration::from_secs(expires);
         let token_url = self.token_url();
-        // 2026-12-05 (players on Windows and Linux: "Sign-in failed: invalid_grant" right after pressing Yes on Microsoft's
-        // page): while a new player is still on the "Let this app access your info?" page, login.live.com answers the poll
+        // On Windows and Linux, "Sign-in failed: invalid_grant" came right after pressing Yes on Microsoft's
+        // page: while a new player is still on the "Let this app access your info?" page, login.live.com answers the poll
         // with invalid_grant ("user interaction is required ... grant the client application access") instead of
         // authorization_pending. Accounts that allowed the app before never see that page, so it worked for them. The poll
         // now keeps waiting through it; only an invalid_grant that lasts INVALID_GRANT_LIMIT is a real refusal.
@@ -236,8 +236,8 @@ impl Auth {
         self.live && !self.client_id.trim().is_empty()
     }
 
-    /// Microsoft's own sign-in page for the launcher's window (2026-12-05, owner relaying a player: "I tried signing in
-    /// through microsoft.com/link and when it said I was signed in, nothing changed"). The code page at microsoft.com/link
+    /// Microsoft's own sign-in page for the launcher's window (signing in through microsoft.com/link could say
+    /// "signed in" and still change nothing). The code page at microsoft.com/link
     /// says "signed in" without ever showing the "Let this app access your info?" page, so an account that never allowed
     /// this app keeps getting invalid_grant ("user interaction is required ... grant the client application access").
     /// This page asks for that permission like the official launcher's sign-in window does, then sends the window to

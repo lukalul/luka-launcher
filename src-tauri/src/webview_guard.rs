@@ -1,6 +1,6 @@
 //! luka (2026-12-05): keeps the window from staying black when WebView2's helper processes die.
 //!
-//! A player's launcher showed Ready and then turned black (only the window's background colour) a few seconds after
+//! The launcher could show Ready and then turn black (only the window's background colour) a few seconds after
 //! every start; pressing Play straight away still worked. That is what is left when WebView2's GPU or page process
 //! exits: nothing in the launcher noticed, so nothing drew the page again. Now:
 //! - every failure goes to launcher.log ("window view: ...") and the page is reloaded (the UI reads its state back

@@ -13,7 +13,7 @@
 </script>
 
 <script lang="ts">
-  // Microsoft accounts show their real skin's face and hat layer (2026-12-03, owner: "skin grabbing no work"); offline
+  // Microsoft accounts show their real skin's face and hat layer; offline
   // accounts, or a skin that cannot be had, get a blocky 8x8 head drawn here, its colours from the account's UUID.
   let { seed, size = 32, microsoft = false }: { seed: string; size?: number; microsoft?: boolean } = $props();
 

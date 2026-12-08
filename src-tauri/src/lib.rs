@@ -676,7 +676,7 @@ pub fn run() {
             webview_guard::watch(&window);
             // luka (2026-12-06): the window starts hidden and the page shows it after its first paint (no white flash).
             // On Linux WebKitGTK never paints a hidden window, so that first paint never came and the launcher ran
-            // with no window at all (Linux player report): show it at once there; the dark window background
+            // with no window at all: show it at once there; the dark window background
             // (#0C0910) covers the moment before the page draws.
             #[cfg(target_os = "linux")]
             {

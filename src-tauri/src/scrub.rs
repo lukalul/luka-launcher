@@ -79,7 +79,7 @@ fn replace_with(re: &Regex, text: &str, rep: impl Fn(&Captures, &mut String) + C
 
 /// `text` with every sign-in secret replaced; unchanged when there is none.
 ///
-/// 2026-12-05 (owner: launching takes much longer lately): the game's old logs are scrubbed before every start, and
+/// Launch time: the game's old logs are scrubbed before every start, and
 /// one 1.7 MB .log.gz (tens of MB unpacked) kept Java from starting for ~35 s, as fancy-regex's lookahead patterns ran
 /// over the whole text. A long text is now done line by line, and only lines holding a word one of the patterns needs
 /// go through them; the others cannot hold a secret.

@@ -1,4 +1,4 @@
-//! Real skin heads for Microsoft accounts (2026-12-03, owner: "skin grabbing no work"). The launcher asks Mojang's
+//! Real skin heads for Microsoft accounts. The launcher asks Mojang's
 //! profile service for the account's skin (the same request the game makes for every player it sees), checks that the
 //! picture comes from Mojang's texture host, keeps a copy in <luka>/cache/skins for 6 hours (an older copy is used when
 //! Mojang cannot be reached) and gives the page the PNG as a data: URL. Offline accounts keep the drawn head.
