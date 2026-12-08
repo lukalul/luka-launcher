@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 pub const MAIN_CLASS: &str = "net.fabricmc.loader.impl.launch.knot.KnotClient";
 const ENCRYPTED: &str = ".jar.enc";
+/// Output lines kept from the running game (stdout and stderr together, in the order they arrive).
+pub const TAIL_LINES: usize = 4000;
 
 /// Who the game starts as. The access token is "0" for offline names.
 pub struct Identity {
@@ -271,7 +273,8 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
     Ok(Prepared { command: c, game_dir })
 }
 
-/// The running game: its process, and the last 400 output lines (Java's own start-up errors land there).
+/// The running game: its process, and the last `TAIL_LINES` lines of stdout and stderr together (Java's own start-up
+/// errors and the renderer's lines land there).
 pub struct Running {
     pub child: Child,
     pub tail: Arc<Mutex<VecDeque<String>>>,
@@ -305,7 +308,7 @@ pub fn start(prepared: &Prepared, on_line: Arc<dyn Fn(String) + Send + Sync>) ->
                 {
                     let mut t = tail.lock().unwrap();
                     t.push_back(line.clone());
-                    if t.len() > 400 {
+                    if t.len() > TAIL_LINES {
                         t.pop_front();
                     }
                 }

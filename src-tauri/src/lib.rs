@@ -493,8 +493,8 @@ fn run_play(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
 /// Normal), Windows blocking the renderer, or a crash that offers Send logs.
 fn after_game(st: &AppState, game_dir: &std::path::Path, code: i32, tail: &str, started: u128) -> PlayResult {
     let settings = Settings::load();
-    if code != 0 {
-        *report::LAST_CONSOLE.lock().unwrap() = tail.to_string();
+    if code != 0 || diagnosis::crash_of(game_dir, code, started).is_some() {
+        report::keep_console(tail, &settings.renderer(), code);
     }
     let blocked = code != 0 && diagnosis::is_windows_blocked(game_dir, started);
     let early = if code != 0 && !blocked { diagnosis::explain(game_dir, started, tail) } else { None };

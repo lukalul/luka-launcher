@@ -1,5 +1,5 @@
 //! Plain-words reasons for the problems players hit most (ported from Diagnosis.java, same texts and matches). Reads
-//! what the game left behind (its output, latest.log, crash reports and Java crash files written since the start) and
+//! what the game left behind (its output, latest.log, crash reports, Java crash files and the Vulkan renderer's crash file written since the start) and
 //! returns None when nothing known matched, so the caller keeps its general text.
 
 use serde::Serialize;
@@ -53,6 +53,16 @@ pub fn windows_blocked() -> Problem {
                as usual. To use Vulkan anyway, open Windows Security > App & browser control > Smart App Control settings \
                and turn it off, then pick Vulkan again. On many Windows 11 PCs Smart App Control cannot be turned back on \
                without resetting Windows. On a school or work PC only its admin can change this."
+            .into(),
+        vulkan: true,
+    }
+}
+
+fn renderer_stopped() -> Problem {
+    Problem {
+        title: "luka's Vulkan renderer stopped".into(),
+        help: "luka's Vulkan renderer stopped with an error on your graphics card. Pick Normal under Renderer to keep \
+               playing, update your graphics driver (NVIDIA, AMD or Intel), and use Send logs so luka's team can fix it."
             .into(),
         vulkan: true,
     }
@@ -168,12 +178,7 @@ pub fn matches(text: &str) -> Option<Problem> {
         );
     }
     if t.contains("render thread failed") {
-        return problem(
-            "luka's Vulkan renderer stopped",
-            "luka's Vulkan renderer stopped with an error on your graphics card. Pick Normal under Renderer to keep \
-             playing, update your graphics driver (NVIDIA, AMD or Intel), and use Send logs so luka's team can fix it.",
-            true,
-        );
+        return Some(renderer_stopped());
     }
     if t.contains("exception_access_violation") && any(&t, &["atio6axx", "nvoglv", "ig9icd", "ig7icd", "ig75icd", "ig8icd", "amdxc"]) {
         return problem(
@@ -238,7 +243,26 @@ pub fn explain(game_dir: &Path, started: u128, output: &str) -> Option<Problem> 
         text.push('\n');
         text.push_str(&head(&f, started));
     }
-    matches(&text)
+    let crash_file = game_dir.join(crate::report::VULKAN_CRASH_FILE);
+    text.push('\n');
+    text.push_str(&head(&crash_file, started));
+    let found = matches(&text);
+    let Some(line) = vulkan_crash_line(&crash_file, started) else { return found };
+    let mut why = found.unwrap_or_else(renderer_stopped);
+    why.help = format!("{} Renderer error: {line}", why.help);
+    Some(why)
+}
+
+/// The first line of the Vulkan renderer's crash file (at most 200 characters), when it was written since the start.
+fn vulkan_crash_line(f: &Path, started: u128) -> Option<String> {
+    if !written_since(f, started) {
+        return None;
+    }
+    let mut buf = Vec::new();
+    std::fs::File::open(f).ok()?.take(4096).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let line = text.trim_start_matches('\u{feff}').lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(line.chars().take(200).collect())
 }
 
 /// Why the game that just closed counts as crashed, or None for a normal close.

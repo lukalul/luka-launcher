@@ -15,8 +15,22 @@ const MAX_ZIP: usize = 7 * 1024 * 1024;
 const MAX_TEXT: u64 = 2 * 1024 * 1024;
 const WEEK_MS: u128 = 7 * 24 * 3600 * 1000;
 
-/// The console of the last game that ended with an error (its last 400 lines).
+/// The console (stdout and stderr) of the last game that ended with an error.
 pub static LAST_CONSOLE: Mutex<String> = Mutex::new(String::new());
+/// The console of the failed game before it, e.g. the Vulkan run that ended in the switch to Normal.
+pub static PREVIOUS_CONSOLE: Mutex<String> = Mutex::new(String::new());
+/// What the Vulkan renderer writes into the game folder when it dies.
+pub const VULKAN_CRASH_FILE: &str = "luka-vulkan-crash.txt";
+
+/// Keeps the console of a game that ended with an error; the one kept before moves to `PREVIOUS_CONSOLE`.
+pub fn keep_console(tail: &str, renderer: &str, code: i32) {
+    let text = format!("[luka launcher] renderer {renderer}, exit code {code}\n{tail}");
+    let mut last = LAST_CONSOLE.lock().unwrap();
+    let before = std::mem::replace(&mut *last, text);
+    if !before.is_empty() {
+        *PREVIOUS_CONSOLE.lock().unwrap() = before;
+    }
+}
 
 pub const PARTS: &[(&str, &str)] = &[
     ("game_log", "Game log (last 3 sessions, without chat)"),
@@ -127,9 +141,11 @@ pub fn build(note: &str, parts: &[String]) -> Res<(Vec<u8>, Built)> {
         for f in newest(&game.join("logs"), |n| n.ends_with(".log.gz"), 2, 0) {
             z.gz(&format!("game/{}", util::file_name(&f)), &f)?;
         }
-        let console = LAST_CONSOLE.lock().unwrap().clone();
-        if !console.is_empty() {
-            z.put("game/console.txt", &scrub::without_chat(&console))?;
+        for (name, console) in [("game/console.txt", &LAST_CONSOLE), ("game/console-previous.txt", &PREVIOUS_CONSOLE)] {
+            let console = console.lock().unwrap().clone();
+            if !console.is_empty() {
+                z.put(name, &scrub::without_chat(&console))?;
+            }
         }
     }
     if has("crashes") {
@@ -138,6 +154,9 @@ pub fn build(note: &str, parts: &[String]) -> Res<(Vec<u8>, Built)> {
         }
         for f in newest(&game, |n| n.starts_with("hs_err_pid") && n.ends_with(".log"), 2, WEEK_MS) {
             z.text(&format!("java-crashes/{}", util::file_name(&f)), &f, false)?;
+        }
+        for f in newest(&game, |n| n == VULKAN_CRASH_FILE, 1, WEEK_MS) {
+            z.text(&format!("game/{VULKAN_CRASH_FILE}"), &f, false)?;
         }
     }
     if has("profiler") {
