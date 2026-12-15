@@ -279,12 +279,13 @@ pub struct SettingsView {
 pub fn view() -> SettingsView {
     let s = Settings::load();
     let version = crate::versions::GameVersion::of(&s.version_id());
+    let idek = s.version_id() == crate::idek::ID;
     SettingsView {
         ram_mb: s.ram_mb(),
         ram_default_mb: default_ram_mb(),
         total_memory_mb: util::total_memory_mb(),
         renderer: s.renderer().into(),
-        version: version.id.into(),
+        version: if idek { crate::idek::ID.into() } else { version.id.into() },
         java_args: s.java_args_text(),
         java_args_warning: java_args_warning(&s.java_args_text()),
         on_launch: s.on_launch(),
@@ -293,7 +294,8 @@ pub fn view() -> SettingsView {
         no_hit_delay: s.no_hit_delay(),
         custom_ms_app: s.ms_client_id() != DEFAULT_MS_CLIENT_ID,
         launcher_dir: util::root().display().to_string(),
-        game_dir: version.home(util::root()).join("game").display().to_string(),
+        // idek keeps its options, packs and screenshots in its own folder
+        game_dir: if idek { crate::idek::data_dir().display().to_string() } else { version.home(util::root()).join("game").display().to_string() },
     }
 }
 
@@ -314,7 +316,7 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
             Settings::set("renderer", value)
         }
         "mcVersion" => {
-            if crate::versions::GameVersion::known(value).is_none() {
+            if value != crate::idek::ID && crate::versions::GameVersion::known(value).is_none() {
                 return Err("Unknown Minecraft version".into());
             }
             Settings::set("mcVersion", value)

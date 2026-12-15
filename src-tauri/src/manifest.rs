@@ -177,6 +177,9 @@ pub fn view(json: &Value, from_cache: bool) -> ManifestView {
             versions.push(v.id.to_string());
         }
     }
+    if crate::idek::offered() {
+        versions.push(crate::idek::ID.to_string());
+    }
     ManifestView {
         sequence: json["sequence"].as_f64().unwrap_or(0.0),
         latest: changelog.first().map(|r| r.version.clone()).unwrap_or_default(),

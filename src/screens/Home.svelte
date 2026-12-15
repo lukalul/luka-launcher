@@ -16,6 +16,8 @@
   import logo from "../assets/logo.png";
 
   const versions = $derived((app.manifest?.versions ?? ["1.8.9"]).map((v) => ({ value: v, label: v })));
+  // idek: luka's own client (early access only), Vulkan only, no renderer choice
+  const idek = $derived(app.settings?.version === "idek");
   const renderer = $derived(app.settings?.renderer ?? "normal");
   const latest = $derived(app.manifest?.changelog[0]);
 
@@ -55,7 +57,7 @@
 <section class="home">
   <div class="hero card">
     <div class="copy">
-      <span class="caption">Minecraft {app.settings?.version ?? "1.8.9"} · {renderer === "vulkan" ? "Vulkan" : "Normal"} renderer</span>
+      <span class="caption">{idek ? "idek (test) · Vulkan" : `Minecraft ${app.settings?.version ?? "1.8.9"} · ${renderer === "vulkan" ? "Vulkan" : "Normal"} renderer`}</span>
       <h1>
         {app.progress.phase === "running"
           ? "Have a good game"
@@ -96,6 +98,12 @@
           <span class="caption">Version</span>
           <Segmented label="Minecraft version" options={versions} value={app.settings?.version ?? "1.8.9"} disabled={app.busy} onchange={chooseVersion} />
         </div>
+        {#if idek}
+        <div class="row">
+          <span class="caption">Renderer</span>
+          <p class="hint">idek is luka's own 1.8.9 client, for testers. It draws with Vulkan only and keeps its settings in its own folder.</p>
+        </div>
+        {:else}
         <div class="row">
           <span class="caption">Renderer</span>
           <Segmented
@@ -110,6 +118,7 @@
           />
           <p class="hint">{rendererHint}</p>
         </div>
+        {/if}
         <button class="link folder" onclick={() => api.openFolder("game").catch((e) => notify({ kind: "error", title: "Could not open the game folder", detail: message(e) }))}>
           <FolderOpen size={14} strokeWidth={1.75} /> Open game folder
         </button>

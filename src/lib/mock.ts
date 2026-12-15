@@ -119,6 +119,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     java_args_warning: () => ((a.text as string).includes("-Xmx") ? "Ignored: -Xmx4G: memory is set with the RAM slider." : ""),
     cached_manifest: () => ({ ...manifest, fromCache: true }),
     load_manifest: () => manifest,
+    refresh_idek_access: () => false,
     choose_version: () => {
       settings.version = a.id as string;
       return { ...settings };

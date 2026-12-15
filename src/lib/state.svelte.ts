@@ -73,7 +73,7 @@ class AppStore {
     });
     if (this.info?.moved)
       notify({ kind: "success", title: "Welcome to the new luka launcher", detail: "Your accounts, settings and game files came along. Nothing else to do.", duration: 10000 });
-    this.refreshManifest();
+    this.refreshManifest().then(() => this.refreshVersions());
     const [page, action, demo] = await api.devHooks().catch(() => [null, null, null]);
     if (page && ["home", "news", "settings", "accounts"].includes(page)) this.page = page as Page;
     if (action === "play" || action === "dryrun") setTimeout(() => this.play(), 1500);
@@ -134,10 +134,19 @@ class AppStore {
 
   // ---- accounts ----
 
+  /** idek is offered per account (accounts with early access): the version list follows the chosen account. */
+  async refreshVersions() {
+    await api.refreshIdekAccess().catch(() => false);
+    const m = await api.cachedManifest().catch(() => null);
+    if (m && this.manifest) this.manifest = { ...this.manifest, versions: m.versions };
+    this.settings = await api.getSettings().catch(() => this.settings);
+  }
+
   async selectAccount(a: Account) {
     if (a.selected) return;
     try {
       this.accounts = await api.selectAccount(a);
+      await this.refreshVersions();
     } catch (e) {
       notify({ kind: "error", title: "Could not switch accounts", detail: message(e) });
     }
@@ -173,6 +182,7 @@ class AppStore {
     if (!check.ok && !check.existing) return false;
     try {
       this.accounts = await api.addOffline(raw.trim());
+      await this.refreshVersions();
       if (check.existing) notify({ kind: "info", title: `Switched to ${check.existing.name}` });
       else notify({ kind: "success", title: `Added ${raw.trim()}`, detail: "Offline account, ready to play." });
       return true;
@@ -223,6 +233,7 @@ class AppStore {
       this.task = null;
       this.settings = await api.getSettings();
       this.accounts = await api.listAccounts().catch(() => this.accounts);
+      await this.refreshVersions();
     }
   }
 

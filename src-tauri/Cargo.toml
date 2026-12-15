@@ -1,6 +1,6 @@
 [package]
 name = "luka-launcher-next"
-version = "2.0.7"
+version = "2.0.8"
 description = "luka launcher (Tauri)"
 edition = "2021"
 publish = false
@@ -29,6 +29,7 @@ flate2 = "1"
 fancy-regex = "0.14"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rsa = { version = "0.9", features = ["sha2"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation", "Win32_Foundation"] }

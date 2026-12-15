@@ -97,6 +97,7 @@ export const api = {
   javaArgsWarning: (text: string) => call<string>("java_args_warning", { text }),
   cachedManifest: () => call<ManifestView | null>("cached_manifest"),
   loadManifest: () => call<ManifestView>("load_manifest"),
+  refreshIdekAccess: () => call<boolean>("refresh_idek_access"),
   chooseVersion: (id: string) => call<SettingsView>("choose_version", { id }),
   chooseRenderer: (value: string) => call<SettingsView>("choose_renderer", { value }),
   listAccounts: () => call<Account[]>("list_accounts"),

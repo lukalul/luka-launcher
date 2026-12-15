@@ -10,6 +10,8 @@ mod accounts;
 mod dev;
 mod diagnosis;
 mod game;
+mod idek;
+mod lukaapi;
 mod install;
 mod manifest;
 mod msauth;
@@ -18,6 +20,7 @@ mod report;
 mod scrub;
 mod selfupdate;
 mod settings;
+mod settingsync;
 mod skins;
 mod util;
 mod versions;
@@ -153,6 +156,12 @@ fn java_args_warning(text: String) -> String {
     settings::java_args_warning(&text)
 }
 
+/// Asks luka's API whether the selected account has idek early access (the version list then shows or hides "idek").
+#[tauri::command]
+async fn refresh_idek_access() -> Res<bool> {
+    tauri::async_runtime::spawn_blocking(idek::refresh_access).await.map_err(|e| e.to_string())?
+}
+
 /// The saved list at once (no network), so the window has versions and notes while the fresh one loads.
 #[tauri::command]
 fn cached_manifest() -> Option<manifest::ManifestView> {
@@ -170,6 +179,13 @@ async fn load_manifest(state: tauri::State<'_, AppState>) -> Res<manifest::Manif
 /// Picks the version the next Play starts: offered by the list, or already installed earlier.
 #[tauri::command]
 fn choose_version(id: String, state: tauri::State<'_, AppState>) -> Res<settings::SettingsView> {
+    if id == idek::ID {
+        if !idek::offered() {
+            return Err("idek is for testers only".into());
+        }
+        settings::set_from_ui("mcVersion", idek::ID)?;
+        return Ok(settings::view());
+    }
     let v = GameVersion::known(&id).ok_or("Unknown Minecraft version")?;
     let offered = v.primary()
         || state.manifest.lock().unwrap().as_ref().or(manifest::load_cached().as_ref()).map(|m| m["versions"][v.id].is_object()).unwrap_or(false)
@@ -443,9 +459,14 @@ fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(Value, Ga
 }
 
 fn run_play(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
+    if Settings::load().version_id() == idek::ID {
+        return run_idek(app, st);
+    }
     let root = util::root();
     let (_manifest, v) = prepare_files(app, st, false)?;
     let settings = Settings::load();
+    // Settings changed in the other games (luka 1.7.10 / 1.8.9, idek) come along.
+    settingsync::before_play(&settings.version_id());
     accounts::ensure_one(&settings.username())?;
     let account = accounts::selected()?.ok_or("Add an account under Accounts first")?;
     let mut id = game::Identity { name: account.name.clone(), uuid: account.uuid.clone(), access_token: "0".into(), user_type: "legacy".into() };
@@ -487,6 +508,63 @@ fn run_play(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     scrub::scrub_game_folder(&prepared.game_dir); // a Java crash file lists the whole command line, token included
     log_line(st, &format!("Game closed (exit code {code})"), true);
     Ok(after_game(st, &prepared.game_dir, code, &tail, started))
+}
+
+/// The account to start with: a Microsoft one refreshed (its token for this start), an offline name as is.
+fn identity(app: &AppHandle, settings: &Settings) -> Res<game::Identity> {
+    accounts::ensure_one(&settings.username())?;
+    let account = accounts::selected()?.ok_or("Add an account under Accounts first")?;
+    if !account.microsoft() {
+        return Ok(game::Identity { name: account.name.clone(), uuid: account.uuid.clone(), access_token: "0".into(), user_type: "legacy".into() });
+    }
+    emit_progress(app, "Signing in", 0.01, "preparing");
+    let auth = msauth::Auth::new(settings.ms_client_id(), settings.ms_live_flow());
+    let session = auth.refresh(&account.refresh, &|t| emit_progress(app, t, 0.01, "preparing"))?;
+    accounts::update_microsoft(&account.uuid, &session.name, &session.refresh_token)?;
+    Ok(game::Identity { name: session.name, uuid: session.uuid, access_token: session.access_token, user_type: "msa".into() })
+}
+
+/// Play with idek (idek.rs): the account signed in to luka's API (Mojang proof), idek.exe brought to the API's
+/// current early-access build, then started with the account and luka's 1.8.9 files.
+fn run_idek(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
+    let root = util::root();
+    let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
+    let settings = Settings::load();
+    let id = identity(app, &settings)?;
+    progress("Signing in to luka", 0.02);
+    let token = lukaapi::sign_in(&id)?;
+    let p: &(dyn Fn(&str, f64) + Sync) = &progress;
+    let exe = match idek::install(root, &token, p) {
+        Err(e) if e == idek::NOT_TESTER => {
+            idek::refused(&id.uuid);
+            settings::set_from_ui("mcVersion", "1.8.9")?;
+            return Err(e);
+        }
+        other => other?,
+    };
+    settingsync::before_play(idek::ID);
+    let prepared = game::Prepared { command: idek::command(root, &exe, &id), game_dir: idek::dir(root) };
+    log_line(st, &format!("Command: {}", game::printable(&prepared.command, &id.access_token)), true);
+    if std::env::var("LUKA_NEXT_AUTOTEST").as_deref() == Ok("dryrun") {
+        return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false });
+    }
+    let buffer = st.log.clone();
+    let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| buffer.lock().unwrap().push(line));
+    let running = game::start(&prepared, on_line)?;
+    emit_progress(app, "Playing", 1.0, "running");
+    if settings.on_launch() == "hide" {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+    } else if settings.on_launch() == "close" {
+        util::log("idek started; closing the launcher (Settings: when the game starts, close)");
+        std::thread::sleep(Duration::from_millis(500));
+        app.exit(0);
+    }
+    let (code, _tail) = running.wait();
+    log_line(st, &format!("idek closed (exit code {code})"), true);
+    let status = if code == 0 { "Game closed".to_string() } else { format!("idek stopped (exit code {code}); its log is client.log in %LOCALAPPDATA%\\idek") };
+    Ok(PlayResult { status, problem: None, after: None, crash: None, offer_logs: false })
 }
 
 /// What the closed game means: a clean close, a known problem in plain words, a Vulkan start failure (switch to
@@ -591,6 +669,7 @@ async fn send_logs(note: String, parts: Vec<String>, crash: bool) -> Res<String>
 fn open_folder(which: String) -> Res<()> {
     let root = util::root();
     let path = match which.as_str() {
+        "game" if Settings::load().version_id() == idek::ID => idek::data_dir(),
         "game" => GameVersion::of(&Settings::load().version_id()).home(root).join("game"),
         "launcher" => root.to_path_buf(),
         _ => return Err("Unknown folder".into()),
@@ -636,6 +715,7 @@ pub fn run() {
             java_args_warning,
             cached_manifest,
             load_manifest,
+            refresh_idek_access,
             choose_version,
             choose_renderer,
             list_accounts,
