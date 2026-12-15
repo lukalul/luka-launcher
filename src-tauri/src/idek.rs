@@ -3,7 +3,8 @@
 //! account in `<luka>/idek/access.json`, which shows the version "idek"), and on Play the launcher signs in
 //! (lukaapi.rs), asks `/v1/idek` for the current build and downloads it from `/v1/idek/download` (SHA-512 checked).
 //! idek then starts with the chosen account and luka's own 1.8.9 client jar and assets when they are installed (else
-//! idek fetches and checks Mojang's files itself).
+//! idek fetches and checks Mojang's files itself). There are Windows and Linux builds; the API is asked for this
+//! system's one (`?platform=`).
 
 use crate::lukaapi;
 use crate::util::{self, Algo, Res};
@@ -14,6 +15,15 @@ use std::path::{Path, PathBuf};
 /// The saved version id (`mcVersion=idek`). Older launchers do not know it and start 1.8.9.
 pub const ID: &str = "idek";
 
+/// Whether idek exists for this system (Windows and x86-64 Linux builds).
+const SUPPORTED: bool = cfg!(windows) || cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
+/// This system's build on luka's API.
+const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
+
+/// The program's file name in `<luka>/idek`.
+const PROGRAM: &str = if cfg!(windows) { "idek.exe" } else { "idek" };
+
 fn dashless(uuid: &str) -> String {
     uuid.chars().filter(|c| *c != '-').collect::<String>().to_lowercase()
 }
@@ -22,9 +32,23 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join("idek")
 }
 
-/// idek's own data folder (options, packs, screenshots, accounts): `%APPDATA%\idek`, as idek itself uses.
+/// idek's own data folder (packs, servers, game files): `%APPDATA%\idek`, or on Linux `$XDG_DATA_HOME/idek`
+/// (`~/.local/share/idek`), as idek itself uses.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("idek")
+    if cfg!(windows) {
+        return std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("idek");
+    }
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    xdg.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))).unwrap_or_default().join("idek")
+}
+
+/// Where idek writes client.log, for the message after a crash.
+pub fn log_place() -> &'static str {
+    if cfg!(windows) {
+        "%LOCALAPPDATA%\\idek"
+    } else {
+        "~/.cache/idek"
+    }
 }
 
 fn access_file() -> PathBuf {
@@ -49,8 +73,8 @@ pub fn selected() -> Option<(String, bool)> {
 
 /// Whether the version "idek" is shown for the selected account (the last answer from luka's API, no network).
 pub fn offered() -> bool {
-    if !cfg!(windows) {
-        return false; // idek is a Windows build only
+    if !SUPPORTED {
+        return false;
     }
     match selected() {
         Some((uuid, microsoft)) => (microsoft || lukaapi::local()) && read_access()[dashless(&uuid)].as_bool().unwrap_or(false),
@@ -62,7 +86,7 @@ pub fn offered() -> bool {
 /// are (they cannot sign in), except against a local test copy of the API.
 pub fn refresh_access() -> Res<bool> {
     let Some((uuid, microsoft)) = selected() else { return Ok(false) };
-    if !cfg!(windows) || (!microsoft && !lukaapi::local()) {
+    if !SUPPORTED || (!microsoft && !lukaapi::local()) {
         return Ok(false);
     }
     let (s, v) = lukaapi::call("GET", &format!("/v1/idek/access?uuid={}", dashless(&uuid)), None, None)?;
@@ -79,12 +103,16 @@ pub fn refused(uuid: &str) {
     remember(uuid, false);
 }
 
-/// `idek.exe` at the API's current build: kept when its recorded version and hash match, else downloaded with the
-/// session (through a `.part` file, SHA-512 checked) and moved into place. Fails while an older idek.exe still runs.
+/// The program at the API's current build for this system: kept when its recorded version and hash match, else
+/// downloaded with the session (through a `.part` file, SHA-512 checked) and moved into place. On Windows this fails
+/// while an older idek.exe still runs.
 pub fn install(root: &Path, token: &str, p: crate::install::Progress) -> Res<PathBuf> {
-    let (s, build) = lukaapi::call("GET", "/v1/idek", Some(token), None)?;
+    let (s, build) = lukaapi::call("GET", &format!("/v1/idek?platform={PLATFORM}"), Some(token), None)?;
     if s == 403 {
         return Err(NOT_TESTER.into());
+    }
+    if s == 404 {
+        return Err("There is no idek build for this system yet".into());
     }
     if s != 200 {
         return Err(lukaapi::error_of(&build, s));
@@ -95,20 +123,23 @@ pub fn install(root: &Path, token: &str, p: crate::install::Progress) -> Res<Pat
     if version.is_empty() || sha.len() != 128 {
         return Err("luka's server sent no idek build".into());
     }
-    let exe = dir(root).join("idek.exe");
+    let exe = dir(root).join(PROGRAM);
     let record = dir(root).join("installed.json");
     let recorded: Value = std::fs::read_to_string(&record).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let current = exe.is_file() && util::s(&recorded["version"]) == version && util::s(&recorded["sha512"]) == sha;
+    let current = exe.is_file()
+        && util::s(&recorded["version"]) == version
+        && util::s(&recorded["sha512"]) == sha
+        && util::s(&recorded["platform"]) == PLATFORM;
     if current && util::hash_matches(&exe, &sha, Algo::Sha512) {
         return Ok(exe);
     }
-    let fresh = dir(root).join(format!("idek-{}.exe", util::safe_name(&version)?));
+    let fresh = dir(root).join(format!("idek-{}-{PLATFORM}.new", util::safe_name(&version)?));
     download(token, &version, &sha, size, &fresh, p)?;
     if exe.is_file() {
         std::fs::remove_file(&exe).map_err(|_| "idek is still running: close it, then press Play".to_string())?;
     }
     util::rename_retry(&fresh, &exe).map_err(|e| e.to_string())?;
-    util::write_atomic(&record, json!({ "version": version, "sha512": sha }).to_string().as_bytes())?;
+    util::write_atomic(&record, json!({ "version": version, "sha512": sha, "platform": PLATFORM }).to_string().as_bytes())?;
     util::log(&format!("idek {version} installed"));
     Ok(exe)
 }
@@ -117,7 +148,7 @@ pub const NOT_TESTER: &str = "idek is for testers only, and this account is not 
 
 fn download(token: &str, version: &str, sha: &str, size: u64, target: &Path, p: crate::install::Progress) -> Res<()> {
     std::fs::create_dir_all(target.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
-    let url = format!("{}/v1/idek/download?version={version}", lukaapi::base());
+    let url = format!("{}/v1/idek/download?platform={PLATFORM}&version={version}", lukaapi::base());
     let mut r = util::client()
         .get(&url)
         .header("Authorization", format!("Bearer {token}"))
@@ -151,6 +182,11 @@ fn download(token: &str, version: &str, sha: &str, size: u64, target: &Path, p: 
     if !util::hash_matches(&part, sha, Algo::Sha512) {
         let _ = std::fs::remove_file(&part);
         return Err("The idek download was damaged (hash mismatch); press Play to try again".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
     util::rename_retry(&part, target).map_err(|e| e.to_string())
 }

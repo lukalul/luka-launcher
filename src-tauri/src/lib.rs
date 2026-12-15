@@ -563,7 +563,7 @@ fn run_idek(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     }
     let (code, _tail) = running.wait();
     log_line(st, &format!("idek closed (exit code {code})"), true);
-    let status = if code == 0 { "Game closed".to_string() } else { format!("idek stopped (exit code {code}); its log is client.log in %LOCALAPPDATA%\\idek") };
+    let status = if code == 0 { "Game closed".to_string() } else { format!("idek stopped (exit code {code}); its log is client.log in {}", idek::log_place()) };
     Ok(PlayResult { status, problem: None, after: None, crash: None, offer_logs: false })
 }
 
