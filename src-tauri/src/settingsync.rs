@@ -4,10 +4,13 @@
 //! last, and that set is written into the game being started. The first sync starts from luka 1.8.9's settings; a game
 //! seen for the first time later starts as it is (its defaults never override the set). idek's options have names
 //! and units of their own and are converted. Resource pack lists are left alone (each game has its own pack folder).
+//! luka 1.8.9 and 1.7.10 keep their own values: only settings changed after the first sync are written into them,
+//! plus settings they do not have at all; idek gets the whole set. A resource pack switch (`packFeatures`) a game has
+//! no row for is never written into it (1.7.10 would apply it with no way to turn it back).
 
 use crate::util::Res;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -90,6 +93,29 @@ fn files_for(game: Game) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = if game == Game::Idek { Vec::new() } else { FILES.to_vec() };
     v.extend(SHARED_FILES);
     v
+}
+
+/// The resource pack switches luka 1.7.10 has rows for (1.8.9 has more; idek keeps them all).
+const PACK_FEATURES_17: [&str; 1] = ["luka.connectedTextures"];
+
+/// Whether `game` has a row for the resource pack switch `feature`.
+fn has_pack_feature(game: Game, feature: &str) -> bool {
+    game != Game::Luka17 || PACK_FEATURES_17.contains(&feature)
+}
+
+/// The key of one resource pack switch in the set.
+fn pack_key(feature: &str) -> String {
+    format!("cbui:p{SEP}{feature}")
+}
+
+/// Sets of older launchers keep `packFeatures` as one value: split it into one key per switch.
+fn split_pack_features(flat: &mut Flat) {
+    let Some(v) = flat.remove(&format!("cbui:o{SEP}packFeatures")) else { return };
+    if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&v) {
+        for (feature, on) in m {
+            flat.insert(pack_key(&feature), on.to_string());
+        }
+    }
 }
 
 /// Options never synced: the pack lists name files of each game's own pack folder.
@@ -327,9 +353,19 @@ fn write_options(game: Game, text: &str, set: &Flat) -> String {
 
 const SEP: char = '\u{1}';
 
-fn read_cbui(o: &Map<String, Value>, flat: &mut Flat) {
+fn read_cbui(game: Game, o: &Map<String, Value>, flat: &mut Flat) {
     if let Some(Value::Object(opts)) = o.get("options") {
         for (k, v) in opts {
+            if k == "packFeatures" {
+                if let Value::Object(features) = v {
+                    for (feature, on) in features {
+                        if has_pack_feature(game, feature) {
+                            flat.insert(pack_key(feature), on.to_string());
+                        }
+                    }
+                }
+                continue;
+            }
             flat.insert(format!("cbui:o{SEP}{k}"), v.to_string());
         }
     }
@@ -352,9 +388,15 @@ fn read_cbui(o: &Map<String, Value>, flat: &mut Flat) {
     }
 }
 
-/// The set's luka settings put into a cbui.json object; whether anything changed.
-fn write_cbui(o: &mut Map<String, Value>, set: &Flat) -> bool {
+/// The set's luka settings put into a cbui.json object; whether anything changed. Resource pack switches `game` has no
+/// row for are taken out of its file.
+fn write_cbui(game: Game, o: &mut Map<String, Value>, set: &Flat) -> bool {
     let mut changed = false;
+    if let Some(Value::Object(features)) = o.get_mut("options").and_then(|x| x.get_mut("packFeatures")) {
+        let before = features.len();
+        features.retain(|feature, _| has_pack_feature(game, feature));
+        changed |= features.len() != before;
+    }
     let mut put = |path: &[&str], v: &str| {
         let Ok(v) = serde_json::from_str::<Value>(v) else { return };
         let mut at = &mut *o;
@@ -375,7 +417,9 @@ fn write_cbui(o: &mut Map<String, Value>, set: &Flat) -> bool {
         let Some(rest) = k.strip_prefix("cbui:") else { continue };
         let parts: Vec<&str> = rest.split(SEP).collect();
         match parts.as_slice() {
+            ["o", "packFeatures"] => {}
             ["o", key] => put(&["options", key], v),
+            ["p", feature] if has_pack_feature(game, feature) => put(&["options", "packFeatures", feature], v),
             ["m", name, "s", label] => put(&["modules", name, "settings", label], v),
             ["m", name, "f", field] => put(&["modules", name, field], v),
             _ => {}
@@ -409,7 +453,7 @@ fn read(places: &Places, game: Game) -> Option<(Flat, SystemTime)> {
     let cbui = places.cbui(game);
     if let Ok(text) = std::fs::read_to_string(&cbui) {
         if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(&text) {
-            read_cbui(&o, &mut flat);
+            read_cbui(game, &o, &mut flat);
         }
         seen(&cbui);
     }
@@ -451,7 +495,7 @@ fn write(places: &Places, game: Game, set: &Flat) -> Res<usize> {
         Some(_) => return Ok(files),
         None => Map::new(),
     };
-    if write_cbui(&mut o, set) {
+    if write_cbui(game, &mut o, set) {
         let text = serde_json::to_string_pretty(&Value::Object(o)).map_err(|e| e.to_string())?;
         save(&cbui, &text)?;
         files += 1;
@@ -471,6 +515,9 @@ fn write(places: &Places, game: Game, set: &Flat) -> Res<usize> {
 struct State {
     merged: Flat,
     seen: BTreeMap<String, Flat>,
+    /// Keys changed in some game after the first sync: the only ones written over luka's own values.
+    #[serde(default)]
+    changed: BTreeSet<String>,
 }
 
 /// Merges every game's changes since the last sync and writes the result into `target`. Returns a line for the log.
@@ -481,6 +528,10 @@ pub fn sync(state_file: &Path, places: &Places, target: Game) -> Res<String> {
     } else {
         serde_json::from_str(&std::fs::read_to_string(state_file).map_err(|e| e.to_string())?).unwrap_or_default()
     };
+    split_pack_features(&mut state.merged);
+    for flat in state.seen.values_mut() {
+        split_pack_features(flat);
+    }
     let mut reads: Vec<(Game, Flat, SystemTime)> = Game::ALL.iter().filter_map(|g| read(places, *g).map(|(f, t)| (*g, f, t))).collect();
     let mut taken = 0;
     if first || state.seen.is_empty() {
@@ -505,6 +556,7 @@ pub fn sync(state_file: &Path, places: &Places, target: Game) -> Res<String> {
                     for (k, v) in flat {
                         if seen.get(k) != Some(v) {
                             state.merged.insert(k.clone(), v.clone());
+                            state.changed.insert(k.clone());
                             taken += 1;
                         }
                     }
@@ -513,7 +565,14 @@ pub fn sync(state_file: &Path, places: &Places, target: Game) -> Res<String> {
             }
         }
     }
-    let written = write(places, target, &state.merged)?;
+    // luka keeps its own values: only later changes, and what it does not have at all; idek takes the whole set.
+    let set: Flat = if target == Game::Idek {
+        state.merged.clone()
+    } else {
+        let own = reads.iter().find(|r| r.0 == target).map(|r| &r.1);
+        state.merged.iter().filter(|(k, _)| state.changed.contains(*k) || own.is_none_or(|o| !o.contains_key(*k))).map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
+    let written = write(places, target, &set)?;
     if let Some((flat, _)) = read(places, target) {
         state.seen.insert(target.id().to_owned(), flat);
     }
@@ -715,6 +774,59 @@ mod tests {
         sync(&state, &pl, Game::Idek).unwrap();
         assert!(get(&pl.idek.join("options.txt")).lines().any(|l| l == "key.attack:BUTTON2"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn luka_keeps_its_own_settings_and_pack_switches() {
+        let dir = std::env::temp_dir().join(format!("luka-settingsync-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pl = places(&dir);
+        let state = dir.join("settings-sync.json");
+        put(&pl.luka18.join("options.txt"), "fov:0.6\nrenderDistance:16\n");
+        put(&pl.luka18.join("config/cbui.json"), r#"{"options":{"menuFps":60,"packFeatures":{"luka.customSky":false,"luka.connectedTextures":false}},"modules":{"Zoom":{"enabled":true}}}"#);
+        put(&pl.luka18.join("config/motionblur.json"), "{\"on\":true}");
+        put(&pl.luka17.join("options.txt"), "fov:0.2\nrenderDistance:8\n");
+        put(&pl.luka17.join("config/cbui.json"), r#"{"options":{"menuFps":30,"packFeatures":{"luka.customSky":false}},"modules":{"Zoom":{"enabled":false}}}"#);
+
+        // The first sync into 1.7.10 leaves its values alone, fills what it lacks, and drops the switch it has no row for.
+        sync(&state, &pl, Game::Luka17).unwrap();
+        let l17 = get(&pl.luka17.join("options.txt"));
+        assert!(l17.contains("fov:0.2\n") && l17.contains("renderDistance:8\n"), "{l17}");
+        let cbui: Value = serde_json::from_str(&get(&pl.luka17.join("config/cbui.json"))).unwrap();
+        assert_eq!(cbui["options"]["menuFps"], Value::from(30));
+        assert_eq!(cbui["modules"]["Zoom"]["enabled"], Value::Bool(false));
+        assert_eq!(cbui["options"]["packFeatures"], serde_json::json!({"luka.connectedTextures": false}));
+        assert_eq!(get(&pl.luka17.join("config/motionblur.json")), "{\"on\":true}");
+
+        // A later change in 1.8.9 reaches 1.7.10; Custom sky (no row in 1.7.10) still does not.
+        touch_later(&pl.luka18.join("options.txt"), "fov:0.9\nrenderDistance:16\n");
+        touch_later(&pl.luka18.join("config/cbui.json"), r#"{"options":{"menuFps":60,"packFeatures":{"luka.customSky":true,"luka.connectedTextures":true}},"modules":{"Zoom":{"enabled":true}}}"#);
+        sync(&state, &pl, Game::Luka17).unwrap();
+        let l17 = get(&pl.luka17.join("options.txt"));
+        assert!(l17.contains("fov:0.9\n") && l17.contains("renderDistance:8\n"), "{l17}");
+        let cbui: Value = serde_json::from_str(&get(&pl.luka17.join("config/cbui.json"))).unwrap();
+        assert_eq!(cbui["options"]["packFeatures"], serde_json::json!({"luka.connectedTextures": true}));
+        assert_eq!(cbui["options"]["menuFps"], Value::from(30));
+
+        // 1.8.9 keeps its own values too, and its Custom sky switch is untouched by 1.7.10.
+        sync(&state, &pl, Game::Luka18).unwrap();
+        let cbui: Value = serde_json::from_str(&get(&pl.luka18.join("config/cbui.json"))).unwrap();
+        assert_eq!(cbui["options"]["packFeatures"]["luka.customSky"], Value::Bool(true));
+        assert_eq!(cbui["options"]["menuFps"], Value::from(60));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn older_sets_split_pack_switches() {
+        let mut flat = Flat::new();
+        flat.insert(format!("cbui:o{SEP}packFeatures"), r#"{"luka.customSky":false,"luka.hdFonts":true}"#.into());
+        split_pack_features(&mut flat);
+        assert_eq!(flat.get(&pack_key("luka.customSky")).map(String::as_str), Some("false"));
+        assert_eq!(flat.get(&pack_key("luka.hdFonts")).map(String::as_str), Some("true"));
+        assert!(!flat.contains_key(&format!("cbui:o{SEP}packFeatures")));
+        let mut o = serde_json::json!({"options": {"packFeatures": {"luka.customSky": false}}}).as_object().unwrap().clone();
+        assert!(write_cbui(Game::Luka17, &mut o, &flat));
+        assert_eq!(o["options"]["packFeatures"], serde_json::json!({}));
     }
 
     /// Tries a sync on copies: `LUKA_SYNC_TRY=<dir with 18, 17, idek>`.
