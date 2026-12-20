@@ -281,15 +281,22 @@ pub struct Running {
     readers: Vec<std::thread::JoinHandle<()>>,
 }
 
-/// Starts the game in its folder; every output line (secrets taken out) goes to `on_line`.
-pub fn start(prepared: &Prepared, on_line: Arc<dyn Fn(String) + Send + Sync>) -> Res<Running> {
+/// Starts the game in its folder; every output line (secrets taken out) goes to `on_line`. Without `read_output`
+/// (the launcher closes right after the start) the game's output goes nowhere instead of into a pipe whose reader
+/// is about to exit: a game writing to a pipe nobody reads gets "broken pipe" errors.
+pub fn start(prepared: &Prepared, on_line: Arc<dyn Fn(String) + Send + Sync>, read_output: bool) -> Res<Running> {
     std::fs::create_dir_all(&prepared.game_dir).map_err(|e| e.to_string())?;
     let scrubbed = crate::scrub::scrub_game_folder(&prepared.game_dir);
     if scrubbed > 0 {
         on_line(format!("Removed sign-in secrets from {scrubbed} old log file(s)"));
     }
     let mut cmd = Command::new(&prepared.command[0]);
-    cmd.args(&prepared.command[1..]).current_dir(&prepared.game_dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&prepared.command[1..]).current_dir(&prepared.game_dir).stdin(Stdio::null());
+    if read_output {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

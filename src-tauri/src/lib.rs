@@ -488,7 +488,7 @@ fn run_play(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     let buffer = st.log.clone();
     let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| buffer.lock().unwrap().push(line));
     let started = util::now_ms();
-    let running = game::start(&prepared, on_line)?;
+    let running = game::start(&prepared, on_line, settings.on_launch() != "close")?;
     emit_progress(app, "Playing", 1.0, "running");
     match settings.on_launch().as_str() {
         "hide" => {
@@ -550,7 +550,7 @@ fn run_idek(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     }
     let buffer = st.log.clone();
     let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| buffer.lock().unwrap().push(line));
-    let running = game::start(&prepared, on_line)?;
+    let running = game::start(&prepared, on_line, settings.on_launch() != "close")?;
     emit_progress(app, "Playing", 1.0, "running");
     if settings.on_launch() == "hide" {
         if let Some(w) = app.get_webview_window("main") {

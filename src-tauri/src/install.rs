@@ -32,6 +32,9 @@ const REPOS: &[&str] = &[
     "https://maven.legacyfabric.net/",
     "https://repo1.maven.org/maven2/",
 ];
+/// luka's own copy of the few Ornithe files the game needs (the mappings and the log4j patch), tried right after
+/// Ornithe's server: when that server is down, new installs and repairs still finish.
+const ORNITHE_MIRROR: &str = "https://client.luka.wtf/maven/";
 const FABRIC_META: &str = "https://meta.fabricmc.net/v2/";
 const FABRIC_MAVEN: &str = "https://maven.fabricmc.net/";
 const ENCRYPTED: &str = ".jar.enc";
@@ -327,6 +330,9 @@ fn repos_for(path: &str) -> Vec<&'static str> {
         "https://repo1.maven.org/maven2/"
     };
     let mut order = vec![best];
+    if path.starts_with("net/ornithemc/") {
+        order.push(ORNITHE_MIRROR);
+    }
     order.extend(REPOS.iter().copied().filter(|r| *r != best));
     order
 }
@@ -969,6 +975,14 @@ fn is_installed_modern(root: &Path, v: &GameVersion) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ornithe_files_have_a_second_source() {
+        let order = super::repos_for("net/ornithemc/log4j-patch/1.0.0/log4j-patch-1.0.0.jar");
+        assert_eq!(order[0], "https://maven.ornithemc.net/releases/");
+        assert_eq!(order[1], super::ORNITHE_MIRROR);
+        assert!(!super::repos_for("org/ow2/asm/asm/9.6/asm-9.6.jar").contains(&super::ORNITHE_MIRROR));
+    }
+
     use super::*;
 
     #[test]
