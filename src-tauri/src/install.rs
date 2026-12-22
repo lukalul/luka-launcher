@@ -533,6 +533,12 @@ fn fetch_mod(m: &ModFile) -> Res<()> {
     }
 }
 
+/// Whether this jar is one of the mods the player switched off.
+fn switched_off(file: &str, off: &[&str]) -> bool {
+    let file = file.to_lowercase();
+    off.iter().any(|name| file.starts_with(name))
+}
+
 /// Brings luka's mods, dependencies and the chosen renderer's set to what the list says (every Play).
 pub fn sync_mods(root: &Path, v: &GameVersion, manifest: &Value, renderer: &str, repair: bool, p: Progress) -> Res<()> {
     sync_java(root, manifest, p)?;
@@ -540,9 +546,14 @@ pub fn sync_mods(root: &Path, v: &GameVersion, manifest: &Value, renderer: &str,
     let home = v.home(root);
     let mods = game_dir(&home).join("mods");
     let renderer_dir = home.join("renderers").join(renderer);
+    let off = crate::settings::Settings::load().mods_off();
     let mut wanted = vec![];
     for e in arr(&set["mods"]).iter().chain(arr(&set["dependencies"])) {
-        wanted.push(ModFile::new(e, &mods)?);
+        let m = ModFile::new(e, &mods)?;
+        // not wanted: a jar that is there goes with the retired ones below
+        if !switched_off(&m.file, &off) {
+            wanted.push(m);
+        }
     }
     for e in arr(&set["renderers"][renderer]) {
         wanted.push(ModFile::new(e, &renderer_dir)?);
@@ -622,7 +633,7 @@ fn remove_retired(home: &Path, mods: &Path, renderer_dir: &Path, wanted: &[ModFi
 
 fn remove_leftovers(home: &Path, mods: &Path, wanted: &[ModFile]) {
     let luka_jar = fancy_regex::Regex::new(
-        r"(?i)^((cbui|envoy|hcfopt|subframe|motionblur|fastpacks|fullbright|bakeplus|customsky|customcolors)-ornithe-[^/\\]*|astatine-[^/\\]*)\.jar(\.enc)?$",
+        r"(?i)^((cbui|envoy|hcfopt|subframe|nowplaying|motionblur|fastpacks|fullbright|bakeplus|customsky|customcolors)-ornithe-[^/\\]*|astatine-[^/\\]*)\.jar(\.enc)?$",
     )
     .unwrap();
     let keep: HashSet<String> = wanted.iter().map(|m| m.file.to_lowercase()).collect();
@@ -990,6 +1001,40 @@ mod tests {
         assert_eq!(parse_java_major("openjdk version \"25.0.1\" 2025-10-21"), 25);
         assert_eq!(parse_java_major("java version \"1.8.0_401\""), 8);
         assert_eq!(parse_java_major("nothing"), -1);
+    }
+
+    #[test]
+    fn a_mod_switched_off_goes_and_stays_away() {
+        let d = std::env::temp_dir().join(format!("luka-modsoff-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (mods, renderer) = (d.join("game/mods"), d.join("renderers/normal"));
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&renderer).unwrap();
+        let put = |n: &str| fs::write(mods.join(n), "x").unwrap();
+        let files = |v: &str, off: &[&str]| -> Vec<ModFile> {
+            ["cbui", "subframe", "nowplaying"].iter().map(|n| format!("{n}-ornithe-{v}.jar")).filter(|f| !switched_off(f, off))
+                .map(|f| ModFile { target: mods.join(&f), file: f, url: "u".into(), mirror: String::new(), sha512: "h".into() }).collect()
+        };
+        // one Play: what is not listed goes, then the missing ones are fetched
+        let play = |v: &str, off: &[&str]| -> Vec<String> {
+            let wanted = files(v, off);
+            remove_retired(&d, &mods, &renderer, &wanted).unwrap();
+            remove_leftovers(&d, &mods, &wanted);
+            wanted.iter().for_each(|m| put(&m.file));
+            let mut now: Vec<String> = fs::read_dir(&mods).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            now.sort();
+            now
+        };
+        put("someones-own.jar");
+        put("nowplaying-ornithe-0.9.jar"); // from an older version, not in the list of installed files
+        assert_eq!(play("1.0", &[]), ["cbui-ornithe-1.0.jar", "nowplaying-ornithe-1.0.jar", "someones-own.jar", "subframe-ornithe-1.0.jar"]);
+        assert_eq!(play("1.0", &["nowplaying-"]), ["cbui-ornithe-1.0.jar", "someones-own.jar", "subframe-ornithe-1.0.jar"]);
+        // an update
+        assert_eq!(play("1.1", &["nowplaying-"]), ["cbui-ornithe-1.1.jar", "someones-own.jar", "subframe-ornithe-1.1.jar"]);
+        assert_eq!(play("1.1", &["nowplaying-", "subframe-"]), ["cbui-ornithe-1.1.jar", "someones-own.jar"]);
+        // on again
+        assert_eq!(play("1.1", &[]).len(), 4);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

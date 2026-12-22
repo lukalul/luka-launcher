@@ -6,5 +6,5 @@ export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/.testhome/**", "**/shots/**"] } },
-  build: { target: "es2022", cssMinify: true, chunkSizeWarningLimit: 600 },
+  build: { target: "es2022", cssMinify: true, chunkSizeWarningLimit: 600, rolldownOptions: { input: ["index.html", "editor.html"] } },
 });

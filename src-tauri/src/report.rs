@@ -13,6 +13,8 @@ use std::sync::Mutex;
 pub const API: &str = "https://api.luka.wtf";
 const MAX_ZIP: usize = 7 * 1024 * 1024;
 const MAX_TEXT: u64 = 2 * 1024 * 1024;
+/// How much of an unpacked .gz log is taken.
+const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
 const WEEK_MS: u128 = 7 * 24 * 3600 * 1000;
 
 /// The console (stdout and stderr) of the last game that ended with an error.
@@ -63,17 +65,18 @@ impl Zip {
         Ok(())
     }
 
-    /// A text file's last 2 MB; `chat_free`: lines of game chat taken out.
+    /// A text file's last 2 MB; `chat_free`: lines of game chat taken out. A file that cannot be read is left out.
     fn text(&mut self, name: &str, f: &Path, chat_free: bool) -> Res<()> {
         if !f.is_file() {
             return Ok(());
         }
-        let mut file = std::fs::File::open(f).map_err(|e| e.to_string())?;
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let n = len.min(MAX_TEXT);
-        file.seek(SeekFrom::Start(len - n)).map_err(|e| e.to_string())?;
-        let mut buf = Vec::new();
-        file.take(n).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        let buf = match tail(f) {
+            Ok(b) => b,
+            Err(e) => {
+                util::log(&format!("Send logs: {name} left out ({e})"));
+                return Ok(());
+            }
+        };
         let mut text = String::from_utf8_lossy(&buf).into_owned();
         if chat_free {
             text = scrub::without_chat(&text);
@@ -81,19 +84,32 @@ impl Zip {
         self.put(name, &text)
     }
 
-    /// An older gzipped game log: unpacked, chat and secrets out, packed again.
+    /// An older gzipped game log: unpacked, chat and secrets out, packed again. Of a damaged one, what can be read.
     fn gz(&mut self, name: &str, f: &Path) -> Res<()> {
         if !f.is_file() || std::fs::metadata(f).map(|m| m.len() > MAX_TEXT).unwrap_or(true) {
             return Ok(());
         }
-        let raw = std::fs::read(f).map_err(|e| e.to_string())?;
-        let text = scrub::gunzip(&raw).map_err(|e| e.to_string())?;
+        let Some(text) = std::fs::read(f).ok().and_then(|raw| scrub::gunzip_readable(&raw, MAX_UNPACKED)) else {
+            util::log(&format!("Send logs: {name} left out (not readable)"));
+            return Ok(());
+        };
         let data = scrub::gzip(&scrub::personal(&scrub::clean(&scrub::without_chat(&text)))).map_err(|e| e.to_string())?;
         self.w.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).map_err(|e| e.to_string())?;
         self.w.write_all(&data).map_err(|e| e.to_string())?;
         self.files.push(name.to_string());
         Ok(())
     }
+}
+
+/// The last 2 MB of a file.
+fn tail(f: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(f)?;
+    let len = file.metadata()?.len();
+    let n = len.min(MAX_TEXT);
+    file.seek(SeekFrom::Start(len - n))?;
+    let mut buf = Vec::new();
+    file.take(n).read_to_end(&mut buf)?;
+    Ok(buf)
 }
 
 /// The newest files in `dir` whose name passes, at most `count`, none older than `max_age` (0: any age).
@@ -250,12 +266,44 @@ pub fn send(zip: Vec<u8>, crash: bool) -> Res<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_logs_do_not_stop_the_report() {
+        let dir = std::env::temp_dir().join(format!("luka-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // lines that do not pack well, so half the file still holds some of them
+        let lines: String = (0..20_000u64).map(|i| format!("line {i} {:x}\n", i.wrapping_mul(0x9E37_79B9_7F4A_7C15))).collect();
+        let whole = scrub::gzip(&lines).unwrap();
+        let cut = dir.join("cut.log.gz");
+        std::fs::write(&cut, &whole[..whole.len() / 2]).unwrap();
+        let junk = dir.join("junk.log.gz");
+        std::fs::write(&junk, b"not a gzip file").unwrap();
+        let bytes = dir.join("latest.log");
+        std::fs::write(&bytes, b"first\n\xff\xfe\x80 broken\nlast\n").unwrap();
+        let mut z = Zip { w: zip::ZipWriter::new(std::io::Cursor::new(Vec::new())), files: vec![] };
+        z.gz("cut.log.gz", &cut).unwrap();
+        z.gz("junk.log.gz", &junk).unwrap();
+        z.text("latest.log", &bytes, true).unwrap();
+        assert_eq!(z.files, vec!["cut.log.gz", "latest.log"]);
+        let mut out = zip::ZipArchive::new(z.w.finish().unwrap()).unwrap();
+        let mut packed = Vec::new();
+        out.by_name("cut.log.gz").unwrap().read_to_end(&mut packed).unwrap();
+        let text = scrub::gunzip(&packed).unwrap();
+        assert!(text.starts_with("line 0 ") && text.contains("line 1000 "));
+        let mut text = String::new();
+        out.by_name("latest.log").unwrap().read_to_string(&mut text).unwrap();
+        assert!(text.contains("first") && text.contains("broken") && text.contains("last"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Builds a report from `LUKA_HOME` (a test folder) and writes it next to it; skipped without LUKA_TEST_REPORT.
     #[test]
     fn builds_a_scrubbed_report() {
         let Ok(out) = std::env::var("LUKA_TEST_REPORT") else { return };
-        let parts: Vec<String> = super::PARTS.iter().map(|(k, _)| k.to_string()).collect();
-        let (zip, built) = super::build("test note", &parts).expect("report builds");
+        let parts: Vec<String> = PARTS.iter().map(|(k, _)| k.to_string()).collect();
+        let (zip, built) = build("test note", &parts).expect("report builds");
         assert!(built.files.contains(&"report.json".to_string()));
         std::fs::write(out, zip).unwrap();
     }

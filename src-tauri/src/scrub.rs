@@ -187,6 +187,14 @@ pub fn gunzip(bytes: &[u8]) -> std::io::Result<String> {
     Ok(s)
 }
 
+/// What can be read of a damaged .gz (cut off, wrong checksum), at most `max` bytes unpacked; None when nothing can.
+pub fn gunzip_readable(bytes: &[u8], max: u64) -> Option<String> {
+    let mut raw = Vec::new();
+    // on an error the bytes unpacked before it stay in `raw`
+    let _ = flate2::read::GzDecoder::new(bytes).take(max).read_to_end(&mut raw);
+    (!raw.is_empty()).then(|| String::from_utf8_lossy(&raw).into_owned())
+}
+
 pub fn gzip(text: &str) -> std::io::Result<Vec<u8>> {
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     e.write_all(text.as_bytes())?;

@@ -63,7 +63,15 @@ pub struct Auth {
     live: bool,
 }
 
+/// `post_form_raw` with its errors in plain words.
 fn post_form(url: &str, form: &[(&str, &str)]) -> Res<Value> {
+    post_form_raw(url, form).map_err(|e| {
+        util::log(&format!("sign-in Microsoft FAILED: {e}"));
+        if no_answer(&e) { try_later("Microsoft's sign-in service", &e) } else { e }
+    })
+}
+
+fn post_form_raw(url: &str, form: &[(&str, &str)]) -> Res<Value> {
     let mut last = String::new();
     for attempt in 0..3u64 {
         match util::client().post(url).header("Accept", "application/json").timeout(Duration::from_secs(30)).form(form).send() {
@@ -108,6 +116,8 @@ fn get_bearer(url: &str, token: &str) -> Res<Value> {
     serde_json::from_str(&text).map_err(|_| format!("Unreadable answer from {url}"))
 }
 
+const PROFILE_STEP: &str = "Minecraft profile";
+
 /// Xbox's error codes, in plain words (Prism's wording).
 fn xerr_message(body: &str) -> Option<String> {
     let at = body.find("\"XErr\"")?;
@@ -126,6 +136,40 @@ fn xerr_message(body: &str) -> Option<String> {
     })
 }
 
+/// Whether a failed call says nothing about the account: no answer, an unreadable one, or the service busy or down.
+fn no_answer(error: &str) -> bool {
+    match error.strip_prefix("HTTP ") {
+        Some(rest) => {
+            let code: u16 = rest.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+            code >= 500 || code == 408 || code == 429
+        }
+        None => true,
+    }
+}
+
+fn try_later(service: &str, error: &str) -> String {
+    let why = if error.starts_with("HTTP ") { error.chars().take(8).collect() } else { "no answer".to_string() };
+    format!("{service} is not working right now ({why}). This is not a problem with your account: try again in a few minutes.")
+}
+
+/// Why the profile could not be read. Only "not found" means the account has no Minecraft.
+fn profile_error(error: &str) -> String {
+    if no_answer(error) {
+        try_later("Minecraft's sign-in service", error)
+    } else if error.starts_with("HTTP 404") {
+        NOT_OWNED.into()
+    } else {
+        format!("Minecraft did not give this account's profile ({}). Sign in again under Accounts.", error.chars().take(8).collect::<String>())
+    }
+}
+
+const NOT_OWNED: &str = "This account does not own Minecraft Java Edition";
+
+/// OAuth error codes that mean Microsoft's side is down, not that the login was refused.
+fn microsoft_busy(answer: &Value) -> bool {
+    matches!(answer["error"].as_str(), Some("temporarily_unavailable" | "server_error"))
+}
+
 fn step<T>(name: &str, call: impl FnOnce() -> Res<T>) -> Res<T> {
     match call() {
         Ok(v) => {
@@ -134,18 +178,29 @@ fn step<T>(name: &str, call: impl FnOnce() -> Res<T>) -> Res<T> {
         }
         Err(e) => {
             util::log(&format!("sign-in {name} FAILED: {e}"));
-            if let Some(x) = xerr_message(&e) {
-                return Err(x);
-            }
-            if name.starts_with("Minecraft sign-in") && (e.contains("INVALID_REGISTRATION") || e.contains("HTTP 403")) {
-                return Err(format!(
-                    "Minecraft refused this app ID: Mojang has to approve an Azure app before it can sign in to Minecraft \
-                     (request it at aka.ms/mce-reviewappid). {e}"
-                ));
-            }
-            Err(format!("{name} failed: {e}"))
+            Err(step_error(name, &e))
         }
     }
+}
+
+/// A failed step in plain words.
+fn step_error(name: &str, e: &str) -> String {
+    if let Some(x) = xerr_message(e) {
+        return x;
+    }
+    if name == PROFILE_STEP {
+        return profile_error(e);
+    }
+    if no_answer(e) {
+        return try_later(if name.starts_with("Xbox") { "Xbox Live" } else { "Minecraft's sign-in service" }, e);
+    }
+    if name.starts_with("Minecraft sign-in") && (e.contains("INVALID_REGISTRATION") || e.contains("HTTP 403")) {
+        return format!(
+            "Minecraft refused this app ID: Mojang has to approve an Azure app before it can sign in to Minecraft \
+             (request it at aka.ms/mce-reviewappid). {e}"
+        );
+    }
+    format!("{name} failed: {e}")
 }
 
 impl Auth {
@@ -294,6 +349,10 @@ impl Auth {
             ("scope", self.scope()),
         ])?;
         let Some(access) = answer["access_token"].as_str() else {
+            util::log(&format!("sign-in with the saved login: {}", util::s(&answer["error"])));
+            if microsoft_busy(&answer) {
+                return Err(try_later("Microsoft's sign-in service", ""));
+            }
             return Err("Microsoft refused the saved login. Sign in again under Accounts.".into());
         };
         let next = answer["refresh_token"].as_str().filter(|t| !t.is_empty()).unwrap_or(refresh);
@@ -338,13 +397,40 @@ impl Auth {
         if mc.is_empty() {
             return Err("Minecraft sign-in failed".into());
         }
-        let profile = step("Minecraft profile", || get_bearer("https://api.minecraftservices.com/minecraft/profile", &mc))
-            .map_err(|_| "This account does not own Minecraft Java Edition".to_string())?;
+        let profile = step(PROFILE_STEP, || get_bearer("https://api.minecraftservices.com/minecraft/profile", &mc))?;
         let (uuid, name) = (util::s(&profile["id"]), util::s(&profile["name"]));
         if uuid.is_empty() || name.is_empty() {
-            return Err("This account does not own Minecraft Java Edition".into());
+            return Err(NOT_OWNED.into());
         }
         util::log(&format!("Signed in as {name}"));
         Ok(Session { name, uuid, access_token: mc, refresh_token: refresh.to_string() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+
+    #[test]
+    fn only_not_found_means_no_minecraft() {
+        assert_eq!(profile_error("HTTP 404: {\"error\":\"NOT_FOUND\"}"), NOT_OWNED);
+        for e in ["error sending request for url (https://api.minecraftservices.com/)", "HTTP 500: ", "HTTP 503: <html>", "HTTP 429: ", "Unreadable answer from x"] {
+            let text = profile_error(e);
+            assert!(!text.contains("own Minecraft") && text.contains("try again in a few minutes"), "{e}: {text}");
+        }
+        assert!(profile_error("HTTP 401: ").contains("Sign in again"));
+        assert!(profile_error("HTTP 503: x").contains("(HTTP 503)"));
+    }
+
+    #[test]
+    fn outages_are_named_and_refusals_kept() {
+        assert!(step_error("Xbox Live", "operation timed out").starts_with("Xbox Live is not working right now (no answer)"));
+        assert!(step_error("Xbox security token", "HTTP 502: ").starts_with("Xbox Live is not working right now (HTTP 502)"));
+        assert!(step_error("Minecraft sign-in", "HTTP 503: ").starts_with("Minecraft's sign-in service is not working"));
+        assert!(step_error("Xbox security token", "HTTP 401: {\"XErr\":2148916238}").contains("underage"));
+        assert!(step_error("Minecraft sign-in", "HTTP 403: ").contains("refused this app ID"));
+        assert!(step_error("Xbox Live", "HTTP 400: ").starts_with("Xbox Live failed: HTTP 400"));
+        assert!(microsoft_busy(&json!({"error": "temporarily_unavailable"})) && !microsoft_busy(&json!({"error": "invalid_grant"})));
     }
 }

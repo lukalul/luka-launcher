@@ -1,12 +1,13 @@
 {
   "name": "luka-launcher-next",
   "private": true,
-  "version": "2.0.11",
+  "version": "4.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vite build --config tests/vite.config.ts --logLevel warn && node node_modules/.cache/tests/time.js && node node_modules/.cache/tests/people.js && node node_modules/.cache/tests/sync.js",
     "tauri": "tauri"
   },
   "dependencies": {

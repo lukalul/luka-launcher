@@ -8,6 +8,7 @@
   import { app } from "../lib/state.svelte";
   import { notify } from "../lib/notify.svelte";
   import Modal from "./Modal.svelte";
+  import BringOver from "./BringOver.svelte";
 
   const close = () => (app.dialog = null);
 
@@ -144,7 +145,7 @@
       <p>Thank you. Quote this report id when you talk to luka's team:</p>
       <div class="code"><span>{reportId}</span></div>
     {:else}
-      <p>Sign-in secrets, your Windows user name, e-mail and IP addresses, and game chat are taken out before anything is sent.</p>
+      <p>Sign-in secrets, your user name on this PC, e-mail and IP addresses, and game chat are taken out before anything is sent.</p>
       <div class="parts">
         {#each parts as [k, label] (k)}
           <label class="check">
@@ -167,6 +168,8 @@
       {/if}
     {/snippet}
   </Modal>
+{:else if app.dialog?.kind === "bring"}
+  <BringOver onclose={close} />
 {/if}
 
 <style>
@@ -219,39 +222,6 @@
     flex-direction: column;
     gap: var(--s1);
     margin: var(--s3) 0;
-  }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 4px 0;
-    color: var(--text);
-    cursor: pointer;
-  }
-  .check input {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-  .box {
-    width: 16px;
-    height: 16px;
-    flex-shrink: 0;
-    border-radius: 4px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-sunken);
-    transition:
-      background var(--fast) var(--ease),
-      border-color var(--fast) var(--ease);
-  }
-  .check input:checked + .box {
-    background: var(--accent);
-    border-color: var(--accent);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8.5l2.5 2.5L12 5.5'/%3E%3C/svg%3E");
-  }
-  .check input:focus-visible + .box {
-    outline: 2px solid var(--accent-line);
-    outline-offset: 2px;
   }
   .area {
     height: 72px;

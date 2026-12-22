@@ -102,14 +102,7 @@
     flex-direction: column;
   }
   header {
-    padding: var(--s4) var(--s5) var(--s3);
-    border-bottom: 1px solid var(--border);
-  }
-  h1 {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 1.3;
+    padding: 0 28px 20px 36px;
   }
   header p {
     margin-top: var(--s1);
@@ -117,7 +110,7 @@
   .scroll {
     flex: 1;
     overflow: auto;
-    padding: var(--s4) var(--s5) var(--s5);
+    padding: 0 22px var(--s5) 36px;
   }
   .list {
     max-width: 680px;

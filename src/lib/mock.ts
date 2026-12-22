@@ -25,6 +25,8 @@ const settings = {
   discordStatus: true,
   nvOptimize: true,
   noHitDelay: false,
+  replays: true,
+  nowPlaying: true,
   customMsApp: false,
   launcherDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka",
   gameDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka\\game",
@@ -36,38 +38,41 @@ let accounts = [
 ];
 let removed: { account: (typeof accounts)[number]; index: number } | null = null;
 
+const scenes = [0, 1, 2].map((n) => new URL(`../assets/scene-${n}.webp`, import.meta.url).href);
+
 const manifest = {
   sequence: 1796253280,
-  latest: "1.9.4",
+  latest: "4.0.0",
   launcherVersion: "1.9.2",
   versions: ["1.8.9", "1.7.10"],
   fromCache: false,
   launcherUpdate: null,
   changelog: [
     {
-      version: "1.9.4",
+      version: "4.0.0",
       notes: [
-        "The FPS box in replays shows the FPS you really had in game. Instant Replay clips topped out at about 4,000 FPS before; it now also counts the frames it leaves out.",
+        "Pack Maker: build your own texture pack from the packs you have. The sword from one, the hearts from another, wool from a third.",
+        "Kill Effects: fireworks, lightning, flames and more, with a sound, where a player you killed stood.",
+        "Replay studio: change names, skins, time of day and weather for each clip.",
+        "Crosshair: draw your own on a grid, starting from any shape.",
+        "A damaged settings file no longer stops the game from starting.",
+      ],
+      sections: [
+        { title: "Highlights", count: 3 },
+        { title: "New", count: 1 },
+        { title: "Fixed", count: 1 },
+      ],
+      pictures: [
+        { note: 0, alt: "Pack Maker with sword looks from many packs" },
+        { note: 1, alt: "A firework where a player was killed" },
+        { note: 2, alt: "The replay studio with a clip on the timeline" },
       ],
     },
     {
-      version: "1.9.3",
-      notes: ["Your own skin shows in replays again (third person, free camera and your first-person arm). Clips you already recorded are fixed too."],
-    },
-    {
-      version: "1.9.2",
-      notes: [
-        "Sign text is now part of the world itself instead of being drawn sign by sign every frame. Big win in sign-heavy lobbies, most of all on 1.7.10.",
-        "Text that stays the same (name tags, holograms, scoreboards, HUD) is kept ready on the GPU instead of being rebuilt every frame.",
-        "Player heads no longer re-read their skin every frame: about 7 % more FPS in lobbies full of heads.",
-      ],
-    },
-    {
-      version: "1.9.1",
-      notes: [
-        "Clear messages when something on your PC stops the game. If your graphics card cannot run Vulkan, the launcher says so, names your card, and keeps you on Normal.",
-        "New players on PCs with little memory get less RAM by default (half of the PC's memory, up to 3 GB).",
-      ],
+      version: "3.4.2",
+      notes: ["Replays: a shop window closed right after a purchase no longer stays on the screen for the rest of the replay."],
+      sections: [],
+      pictures: [],
     },
   ],
 };
@@ -99,6 +104,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
   await wait(60);
   const a = args ?? {};
   const out: Record<string, () => unknown> = {
+    news_picture: () => scenes[Number(a.note) % scenes.length],
     app_info: () => ({
       version: "0.1.0",
       root: settings.launcherDir,
@@ -128,6 +134,26 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       settings.renderer = a.value as string;
       return { ...settings };
     },
+    account_skin: () => localStorage.getItem("skin"),
+    saved_servers: () => localStorage.getItem("noservers") ? [] : [
+      { name: "Hypixel", address: "mc.hypixel.net", icon: null },
+      { name: "CompMC", address: "compmc.net", icon: null },
+      { name: "Viper", address: "viper.example", icon: null },
+      { name: "A friend's very long server name", address: "play.example.org", icon: null },
+    ],
+    other_clients: () => [
+      { name: "Lunar Client", path: "C:/Users/you/.lunarclient/game", used: Date.now() - 864e5, options: 41, servers: 9, packs: 0, mods: 0 },
+      { name: "Prism: 1.8.9 (AxolotlClient)", path: "C:/Users/you/AppData/Roaming/PrismLauncher/instances/1.8.9/.minecraft", used: Date.now() - 3 * 864e5, options: 40, servers: 6, packs: 4, mods: 21 },
+      { name: "OneClient: 1.8.9 Forge", path: "C:/Users/you/AppData/Roaming/Polyfrost/OneClient/clusters/1.8.9 Forge", used: Date.now() - 4 * 864e5, options: 39, servers: 3, packs: 2, mods: 0 },
+      { name: "Minecraft and Badlion", path: "C:/Users/you/AppData/Roaming/.minecraft", used: Date.now() - 6 * 864e5, options: 38, servers: 14, packs: 23, mods: 0 },
+      { name: "CurseForge: All the Mods 10", path: "C:/Users/you/curseforge/minecraft/Instances/All the Mods 10", used: Date.now() - 200 * 864e5, options: 30, servers: 1, packs: 0, mods: 0 },
+    ],
+    bring_over: async () => {
+      await new Promise((r) => setTimeout(r, 900));
+      return { options: 38, servers: 11, packs: 23, mods: a.mods ? 21 : 0 };
+    },
+    recordings: () =>
+      Array.from({ length: 9 }, (_, i) => ({ path: `r${i}`, name: i % 2 ? `rec-2026122${i % 3}-14552${i}` : `clip-2026122${i % 3}-02361${i}`, mc: i % 3 ? "1.8.9" : "1.7.10", bytes: 42e5 * (i + 1), modified: Date.now() - i * 5e7, duration: 30 + i * 17, kills: i % 4, picture: null })),
     list_accounts: () => accounts,
     select_account: () => {
       accounts = accounts.map((x) => ({ ...x, selected: x.uuid === a.uuid }));
@@ -168,6 +194,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     ],
     preview_logs: () => ({ files: ["game/latest.log", "launcher/launcher.log", "report.json"], bytes: 48213 }),
     open_folder: () => undefined,
+    open_editor: () => undefined,
     open_link: () => undefined,
     dev_hooks: () => [null, null, new URLSearchParams(location.search).get("demo")],
   };

@@ -1,6 +1,6 @@
 [package]
 name = "luka-launcher-next"
-version = "2.0.11"
+version = "4.0.0"
 description = "luka launcher (Tauri)"
 edition = "2021"
 publish = false
@@ -28,6 +28,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 fancy-regex = "0.14"
 uuid = { version = "1", features = ["v4"] }
+rayon = "1"
+tauri-plugin-dialog = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rsa = { version = "0.9", features = ["sha2"] }
 

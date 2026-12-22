@@ -1,6 +1,7 @@
 <script lang="ts">
   // The same settings as the Java launcher (launcher.properties), laid out as label + control rows.
   import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import Import from "@lucide/svelte/icons/import";
   import Wrench from "@lucide/svelte/icons/wrench";
   import Send from "@lucide/svelte/icons/send";
   import ExternalLink from "@lucide/svelte/icons/external-link";
@@ -96,7 +97,7 @@
           </div>
         </div>
         {#if ramWarn}
-          <p class="note warn">That is more than three quarters of this PC's memory; Windows and other programs may run short.</p>
+          <p class="note warn">That is more than three quarters of this PC's memory; the system and other programs may run short.</p>
         {/if}
 
         <div class="row">
@@ -132,6 +133,44 @@
       </div>
 
       <div class="group">
+        <h2 class="caption">Mods you can leave out</h2>
+        <div class="row">
+          <div class="label">
+            <span class="title">Replays (SubFrame)</span>
+            <span class="desc">Records your games and plays them back. The video editor needs it. Off removes the mod at the next Play, and it stays off after updates.</span>
+          </div>
+          <div class="control">
+            <Segmented
+              label="Replays (SubFrame)"
+              options={[
+                { value: "false", label: "Off" },
+                { value: "true", label: "On" },
+              ]}
+              value={s.replays ? "true" : "false"}
+              onchange={(v) => save("replays", v, "Replays (SubFrame)")}
+            />
+          </div>
+        </div>
+        <div class="row">
+          <div class="label">
+            <span class="title">Now Playing</span>
+            <span class="desc">Shows the song that is playing in a box in the game. Off removes the mod at the next Play, and it stays off after updates.</span>
+          </div>
+          <div class="control">
+            <Segmented
+              label="Now Playing"
+              options={[
+                { value: "false", label: "Off" },
+                { value: "true", label: "On" },
+              ]}
+              value={s.nowPlaying ? "true" : "false"}
+              onchange={(v) => save("nowPlaying", v, "Now Playing")}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div class="group">
         <h2 class="caption">Launcher</h2>
         <div class="row">
           <div class="label">
@@ -155,6 +194,13 @@
 
       <div class="group">
         <h2 class="caption">Files and help</h2>
+        <div class="row">
+          <div class="label">
+            <span class="title">Coming from another client?</span>
+            <span class="desc">Bring your controls, servers and resource packs over from Minecraft, Lunar, Badlion, Feather, OneClient, AxolotlClient, Prism and others.</span>
+          </div>
+          <div class="control"><button class="btn" disabled={app.busy} onclick={() => (app.dialog = { kind: "bring" })}><Import size={14} strokeWidth={1.75} />Bring over</button></div>
+        </div>
         <div class="row">
           <div class="label">
             <span class="title">Game folder</span>
@@ -223,14 +269,7 @@
     flex-direction: column;
   }
   header {
-    padding: var(--s4) var(--s5) var(--s3);
-    border-bottom: 1px solid var(--border);
-  }
-  h1 {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 1.3;
+    padding: 0 28px 20px 36px;
   }
   header p {
     margin-top: var(--s1);
@@ -238,7 +277,7 @@
   .scroll {
     flex: 1;
     overflow: auto;
-    padding: var(--s2) var(--s5) var(--s5);
+    padding: 0 22px var(--s5) 36px;
   }
   .group {
     max-width: 680px;
@@ -254,7 +293,7 @@
     gap: var(--s4);
     min-height: 64px;
     padding: 12px 0;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
   .label {
     display: flex;

@@ -1,33 +1,49 @@
 <script lang="ts">
-  // Play: who plays, which Minecraft and renderer, the Play button with its progress, the newest release note, and
-  // the game log on demand.
+  // Play: the account's character in a picture from the game, the player's servers, and one bar with version, renderer
+  // and the Play button. The game log opens in the middle on demand.
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
+  import Import from "@lucide/svelte/icons/import";
   import Send from "@lucide/svelte/icons/send";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import { fly } from "svelte/transition";
-  import { api, message, type Problem } from "../lib/api";
+  import { api, message, type Problem, type SavedServer } from "../lib/api";
   import { app } from "../lib/state.svelte";
   import { notify } from "../lib/notify.svelte";
   import { rise } from "../lib/motion";
   import PlayButton from "../components/PlayButton.svelte";
-  import Segmented from "../components/Segmented.svelte";
+  import Picker from "../components/Picker.svelte";
   import LogPanel from "../components/LogPanel.svelte";
-  import logo from "../assets/logo.png";
+  import Player from "../components/Player.svelte";
 
-  const versions = $derived((app.manifest?.versions ?? ["1.8.9"]).map((v) => ({ value: v, label: v })));
+  const NOTES: Record<string, string> = {
+    "1.8.9": "Hypixel, Bed Wars, most PvP servers",
+    "1.7.10": "HCF, KitMap, old combat",
+    "1.21.11": "Modern PvP",
+    idek: "luka's own client, for testers",
+  };
+  const versions = $derived((app.manifest?.versions ?? ["1.8.9"]).map((v) => ({ value: v, label: v, hint: NOTES[v] })));
   // idek: luka's own client (early access only), Vulkan only, no renderer choice
   const idek = $derived(app.settings?.version === "idek");
   const renderer = $derived(app.settings?.renderer ?? "normal");
   const latest = $derived(app.manifest?.changelog[0]);
+  const renderers = $derived([
+    { value: "normal", label: "Normal", hint: "OpenGL. Works on every PC." },
+    {
+      value: "vulkan",
+      label: "Vulkan",
+      hint: app.settings?.version === "1.21.11" ? "luka's VulkanMod. Faster on most cards." : "luka's own renderer. Faster on most cards, and runs shader packs.",
+    },
+  ]);
 
-  const rendererHint = $derived(
-    renderer === "vulkan"
-      ? app.settings?.version === "1.21.11"
-        ? "luka's VulkanMod (LGPL). Faster on most cards; Normal is the fallback."
-        : "luka's Vulkan renderer (Astatine, AGPL). Faster on most cards."
-      : "OpenGL. Works on every PC.",
-  );
+  let servers = $state<SavedServer[] | null>(null);
+  $effect(() => {
+    void app.settings?.version;
+    void app.progress.phase; // the list may have changed in the game
+    void app.serversChanged;
+    api.savedServers().then((s) => (servers = s)).catch(() => (servers = []));
+  });
+  const shown = $derived((servers ?? []).slice(0, 4));
 
   async function chooseVersion(id: string) {
     try {
@@ -46,242 +62,271 @@
     }
   }
 
-  const subtitle = $derived.by(() => {
+  const status = $derived.by(() => {
     if (app.progress.phase === "preparing") return app.progress.status || (app.task === "repair" ? "Repairing game files" : "Getting ready");
-    if (app.progress.phase === "running") return "The game is running. Close it to come back here.";
-    if (app.manifestState === "error") return "luka's server could not be reached. Check your connection, then press Play.";
-    return "Everything is up to date when you press Play.";
+    if (app.progress.phase === "running") return "Close the game to come back here";
+    if (app.manifestState === "error") return "luka's server could not be reached";
+    return "";
   });
+  const title = $derived(app.progress.phase === "running" ? "Have a good game" : app.progress.phase === "preparing" ? "Almost there" : app.selected ? app.selected.name : "Welcome to luka");
 </script>
 
 <section class="home">
-  <div class="hero card">
-    <div class="copy">
-      <span class="caption">{idek ? "idek (test) · Vulkan" : `Minecraft ${app.settings?.version ?? "1.8.9"} · ${renderer === "vulkan" ? "Vulkan" : "Normal"} renderer`}</span>
-      <h1>
-        {app.progress.phase === "running"
-          ? "Have a good game"
-          : app.progress.phase === "preparing"
-            ? "Getting the game ready"
-            : app.selected
-              ? `Ready, ${app.selected.name}`
-              : "Ready to play"}
-      </h1>
-      <p class="sub" class:error={app.manifestState === "error" && app.progress.phase === "idle"}>{subtitle}</p>
-      <div class="actions">
-        <PlayButton />
-        <button class="btn ghost" class:on={app.showLog} onclick={() => (app.showLog = !app.showLog)} aria-pressed={app.showLog}>
-          <SquareTerminal size={16} strokeWidth={1.75} />
-          {app.showLog ? "Hide log" : "Show log"}
-        </button>
-        {#if app.showLog && app.lastCrash && app.progress.phase === "idle"}
-          <button class="btn ghost" onclick={() => (app.dialog = { kind: "logs", crash: true })}>
-            <Send size={16} strokeWidth={1.75} />
-            Send logs
-          </button>
-        {/if}
-      </div>
-    </div>
-    <div class="mark" aria-hidden="true">
-      <img src={logo} alt="" width="112" height="112" draggable="false" />
-    </div>
+  {#if app.selected && !app.showLog}
+    <div class="figure"><Player seed={app.selected.uuid} microsoft={app.selected.kind === "msa"} /></div>
+  {/if}
+
+  <div class="copy">
+    <p class="hello">{app.progress.phase === "idle" && app.selected ? "Ready when you are" : "luka client"}</p>
+    <h1>{title}</h1>
+    {#if latest && !app.showLog}
+      <button class="news" onclick={() => app.go("news")}>
+        <span class="tag">New in {latest.version}</span>
+        <span class="note">{latest.notes[0]}</span>
+        <ArrowRight size={16} strokeWidth={1.75} />
+      </button>
+    {/if}
   </div>
 
   {#if app.showLog}
-    <div class="lower log" in:fly={rise()}>
-      <LogPanel />
-    </div>
-  {:else}
-    <div class="lower grid" in:fly={rise()}>
-      <div class="card panel">
-        <div class="row">
-          <span class="caption">Version</span>
-          <Segmented label="Minecraft version" options={versions} value={app.settings?.version ?? "1.8.9"} disabled={app.busy} onchange={chooseVersion} />
-        </div>
-        {#if idek}
-        <div class="row">
-          <span class="caption">Renderer</span>
-          <p class="hint">idek is luka's own 1.8.9 client, for testers. It draws with Vulkan only and keeps its settings in its own folder.</p>
-        </div>
-        {:else}
-        <div class="row">
-          <span class="caption">Renderer</span>
-          <Segmented
-            label="Renderer"
-            options={[
-              { value: "normal", label: "Normal" },
-              { value: "vulkan", label: "Vulkan" },
-            ]}
-            value={renderer}
-            disabled={app.busy}
-            onchange={chooseRenderer}
-          />
-          <p class="hint">{rendererHint}</p>
-        </div>
-        {/if}
-        <button class="link folder" onclick={() => api.openFolder("game").catch((e) => notify({ kind: "error", title: "Could not open the game folder", detail: message(e) }))}>
-          <FolderOpen size={14} strokeWidth={1.75} /> Open game folder
-        </button>
+    <div class="log" in:fly={rise()}><LogPanel /></div>
+  {:else if shown.length && !idek}
+    <div class="servers">
+      <span class="label">Join a server</span>
+      <div class="chips">
+        {#each shown as s (s.address + s.name)}
+          <button class="chip" disabled={app.busy} title={`Start luka and join ${s.address}`} onclick={() => app.play(s.address)}>
+            {#if s.icon}
+              <img src={s.icon} alt="" width="32" height="32" draggable="false" />
+            {:else}
+              <span class="letter">{s.name.slice(0, 1).toUpperCase()}</span>
+            {/if}
+            <span class="server">{s.name}</span>
+          </button>
+        {/each}
       </div>
-
-      <div class="card panel news">
-        <div class="news-head">
-          <span class="caption">What's new</span>
-          {#if latest}<span class="tag">luka {latest.version}</span>{/if}
-        </div>
-        {#if latest}
-          <p class="note">{latest.notes[0]}</p>
-          {#if latest.notes.length > 1}
-            <p class="more faint">and {latest.notes.length - 1} more change{latest.notes.length > 2 ? "s" : ""}</p>
-          {/if}
-        {:else}
-          <p class="note faint">Release notes appear here once the update list has loaded.</p>
-        {/if}
-        <button class="link" onclick={() => app.go("news")}>All release notes <ArrowRight size={14} strokeWidth={1.75} /></button>
+    </div>
+  {:else if servers && !idek && app.selected}
+    <div class="servers">
+      <span class="label">New here?</span>
+      <div class="chips">
+        <button class="chip wide" disabled={app.busy} onclick={() => (app.dialog = { kind: "bring" })}>
+          <span class="letter"><Import size={16} strokeWidth={1.75} /></span>
+          <span class="server">Bring controls and servers from another client</span>
+        </button>
       </div>
     </div>
   {/if}
+
+  <div class="dock">
+    <Picker label="Minecraft" options={versions} value={app.settings?.version ?? "1.8.9"} disabled={app.busy} onchange={chooseVersion} />
+    {#if !idek}
+      <Picker label="Renderer" options={renderers} value={renderer} disabled={app.busy} onchange={chooseRenderer} />
+    {/if}
+    <p class="status" class:bad={app.manifestState === "error" && app.progress.phase === "idle"}>{status}</p>
+    {#if app.showLog && app.lastCrash && app.progress.phase === "idle"}
+      <button class="btn ghost" onclick={() => (app.dialog = { kind: "logs", crash: true })}>
+        <Send size={16} strokeWidth={1.75} /> Send logs
+      </button>
+    {/if}
+    <button class="tool" title="Open the game folder" aria-label="Open the game folder" onclick={() => api.openFolder("game").catch((e) => notify({ kind: "error", title: "Could not open the game folder", detail: message(e) }))}>
+      <FolderOpen size={18} strokeWidth={1.75} />
+    </button>
+    <button class="tool" class:on={app.showLog} title={app.showLog ? "Hide the game log" : "Show the game log"} aria-label="Game log" aria-pressed={app.showLog} onclick={() => (app.showLog = !app.showLog)}>
+      <SquareTerminal size={18} strokeWidth={1.75} />
+    </button>
+    <PlayButton />
+  </div>
 </section>
 
 <style>
   .home {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;
-    gap: var(--s3);
-    padding: var(--s4) var(--s5) var(--s4);
+    padding: 0 28px 28px 36px;
   }
-  .hero {
-    position: relative;
-    overflow: hidden;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s4);
-    padding: var(--s5);
-    flex-shrink: 0;
-  }
-  /* the one glow in the app: faint, behind the mark */
-  .hero::after {
-    content: "";
+  .figure {
     position: absolute;
-    right: -60px;
-    top: 50%;
-    width: 320px;
-    height: 320px;
-    transform: translateY(-50%);
-    background: radial-gradient(closest-side, rgba(158, 89, 255, 0.16), transparent);
-    pointer-events: none;
+    right: clamp(24px, 6vw, 120px);
+    bottom: 80px; /* he stands on the bar */
   }
   .copy {
     position: relative;
-    z-index: 1;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
+    margin-top: 2px;
+    max-width: 460px;
+  }
+  .hello {
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 15px;
   }
   h1 {
-    margin-top: var(--s2);
-    font-size: 28px;
-    font-weight: 600;
-    line-height: 1.2;
-    letter-spacing: -0.015em;
+    margin-top: 2px;
+    font-size: 48px;
+    font-weight: 700;
+    line-height: 1.12;
+    letter-spacing: -0.03em;
+    color: #fff;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .sub {
-    margin-top: var(--s2);
-    min-height: 20px;
-    color: var(--text-2);
-    max-width: 460px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .sub.error {
-    color: var(--warn);
-  }
-  .actions {
+  .news {
     display: flex;
     align-items: center;
-    gap: var(--s2);
-    margin-top: var(--s4);
+    gap: 10px;
+    max-width: 100%;
+    margin-top: 18px;
+    padding: 8px 12px 8px 8px;
+    border: 1px solid var(--glass-line);
+    border-radius: 10px;
+    background: var(--glass);
+    text-align: left;
+    transition: background var(--fast) var(--ease);
   }
-  .actions .btn {
-    height: 48px;
-    padding: 0 var(--s3);
+  .news:hover {
+    background: var(--glass-hover);
   }
-  .actions .btn.on {
-    color: var(--text);
-    background: var(--surface-2);
-  }
-  .mark {
-    position: relative;
-    z-index: 1;
+  .news :global(svg) {
     flex-shrink: 0;
-    margin-right: var(--s3);
-  }
-  .mark img {
-    display: block;
-    opacity: 0.95;
-  }
-  .lower {
-    flex: 1;
-    min-height: 0;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--s3);
-  }
-  .panel {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s3);
-    padding: var(--s4);
-    min-height: 0;
-  }
-  .row {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s2);
-  }
-  .hint {
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  .folder {
-    margin-top: auto;
-    align-self: flex-start;
-  }
-  .news-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    color: var(--text-2);
   }
   .tag {
-    font-size: 11px;
-    font-weight: 600;
+    flex-shrink: 0;
     padding: 2px 8px;
-    border-radius: 999px;
-    color: var(--lavender);
-    background: var(--accent-soft);
+    border-radius: 6px;
+    background: #fff;
+    color: #14101f;
+    font-size: 12px;
+    font-weight: 600;
   }
   .note {
-    color: var(--text);
-    display: -webkit-box;
-    -webkit-line-clamp: 5;
-    line-clamp: 5;
-    -webkit-box-orient: vertical;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .servers {
+    position: relative;
+    margin-top: auto;
+    margin-bottom: 18px;
+    max-width: calc(100% - 300px);
+  }
+  .label {
+    font-size: 13px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.8);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    /* one row: a server that does not fit is left out, not squeezed */
+    height: 48px;
     overflow: hidden;
   }
-  .more {
-    margin-top: calc(var(--s2) * -1);
-    font-size: 12px;
+  .chip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 48px;
+    max-width: 190px;
+    padding: 0 14px 0 8px;
+    border: 1px solid var(--glass-line);
+    border-radius: 12px;
+    background: var(--glass);
+    font-weight: 600;
+    transition:
+      background var(--fast) var(--ease),
+      transform var(--fast) var(--ease);
   }
-  .news .link {
+  .chip.wide {
+    max-width: none;
+  }
+  .chip:hover:not(:disabled) {
+    background: var(--glass-hover);
+  }
+  .chip:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .chip:disabled {
+    opacity: 0.55;
+  }
+  .chip img,
+  .letter {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    border-radius: 7px;
+  }
+  .chip img {
+    image-rendering: pixelated;
+  }
+  .letter {
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .server {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .log {
+    flex: 1;
+    min-height: 0;
+    margin: 18px 0;
+  }
+  .dock {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 72px;
+    padding: 0 10px;
+    border: 1px solid var(--glass-line);
+    border-radius: 18px;
+    background: rgba(13, 10, 26, 0.82);
+    flex-shrink: 0;
+  }
+  .copy:last-of-type + .dock,
+  .copy + .dock {
     margin-top: auto;
-    align-self: flex-start;
+  }
+  .status {
+    flex: 1;
+    min-width: 0;
+    padding: 0 12px;
+    text-align: right;
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .status.bad {
+    color: var(--warn);
+  }
+  .tool {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-2);
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+  }
+  .tool:hover,
+  .tool.on {
+    background: rgba(255, 255, 255, 0.09);
+    color: #fff;
+  }
+  .dock > :global(.play) {
+    margin-left: 6px;
   }
 </style>

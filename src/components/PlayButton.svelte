@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The one big accent element. Idle: "Play". Getting ready: the button fills with progress and shows the step.
+  // The one big element. Idle: a white "Play". Getting ready: the button fills with progress and shows how far.
   // Running: "Playing" with a slow breathing dot (the only looping motion besides progress).
   import Play from "@lucide/svelte/icons/play";
   import { app } from "../lib/state.svelte";
@@ -29,32 +29,35 @@
   .play {
     position: relative;
     overflow: hidden;
-    width: 240px;
-    height: 48px;
+    width: 204px;
+    height: 52px;
     border: 0;
-    border-radius: var(--radius);
-    background: var(--accent);
-    color: #fff;
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: 0.01em;
+    border-radius: 12px;
+    background: #fff;
+    color: #14101f;
+    font-size: 17px;
+    font-weight: 700;
+    flex-shrink: 0;
     transition:
       background var(--mid) var(--ease),
       transform var(--fast) var(--ease),
       box-shadow var(--mid) var(--ease);
   }
   .play:hover:not(:disabled) {
-    background: var(--accent-hover);
+    background: #e6e0f5;
   }
   .play:active:not(:disabled) {
-    background: var(--accent-press);
+    background: #d3cae8;
     transform: scale(0.985);
   }
   .play.preparing {
-    background: #3a2761;
+    color: #fff;
+    font-size: 15px;
+    background: #3a2f63;
   }
   .play.running {
-    background: var(--surface-3);
+    background: rgba(255, 255, 255, 0.08);
+    font-size: 15px;
     color: var(--text);
     box-shadow: inset 0 0 0 1px var(--border-strong);
   }

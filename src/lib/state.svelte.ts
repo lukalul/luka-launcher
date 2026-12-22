@@ -2,10 +2,11 @@
 import { api, listen, message, type Account, type AppInfo, type ManifestView, type Problem, type Progress, type SettingsView } from "./api";
 import { notify } from "./notify.svelte";
 
-export type Page = "home" | "news" | "settings" | "accounts";
+export type Page = "home" | "recordings" | "news" | "settings" | "accounts";
+const PAGES: string[] = ["home", "recordings", "news", "settings", "accounts"];
 
 export interface DialogState {
-  kind: "logs" | "signin";
+  kind: "logs" | "signin" | "bring";
   crash?: boolean;
 }
 
@@ -44,6 +45,8 @@ class AppStore {
   showLog = $state(false);
   dialog = $state<DialogState | null>(null);
   switcherOpen = $state(false);
+  /** Counts up when the launcher itself changed the server list. */
+  serversChanged = $state(0);
   /** Test switch LUKA_NEXT_DEMO=offline:<text>: the Accounts name field starts with this text. */
   demoOfflineText = $state<string | null>(null);
   /** Test switch LUKA_NEXT_DEMO=about: Settings opens scrolled to the end. */
@@ -54,7 +57,7 @@ class AppStore {
 
   async start() {
     const fromHash = location.hash.replace("#", "") as Page;
-    if (["home", "news", "settings", "accounts"].includes(fromHash)) this.page = fromHash;
+    if (PAGES.includes(fromHash)) this.page = fromHash;
     await Promise.all([
       api.appInfo().then((i) => (this.info = i)),
       api.getSettings().then((s) => (this.settings = s)),
@@ -75,7 +78,7 @@ class AppStore {
       notify({ kind: "success", title: "Welcome to the new luka launcher", detail: "Your accounts, settings and game files came along. Nothing else to do.", duration: 10000 });
     this.refreshManifest().then(() => this.refreshVersions());
     const [page, action, demo] = await api.devHooks().catch(() => [null, null, null]);
-    if (page && ["home", "news", "settings", "accounts"].includes(page)) this.page = page as Page;
+    if (page && PAGES.includes(page)) this.page = page as Page;
     if (action === "play" || action === "dryrun") setTimeout(() => this.play(), 1500);
     if (action === "repair") setTimeout(() => this.repair(), 1500);
     if (action === "signin") setTimeout(() => this.signInMicrosoft(), 1500);
@@ -199,7 +202,8 @@ class AppStore {
 
   // ---- play and repair ----
 
-  async play() {
+  /** Starts the game; with an address it joins that server as soon as it is up. */
+  async play(server: string | null = null) {
     if (this.busy) return;
     if (!this.selected) {
       this.go("accounts");
@@ -212,7 +216,7 @@ class AppStore {
     this.progress = { status: "Checking for updates", fraction: 0.005, phase: "preparing" };
     const showLog = { label: "Show log", run: () => this.openLog() };
     try {
-      const r = await api.play();
+      const r = await api.play(server);
       this.lastCrash = r.offerLogs;
       if (r.problem) {
         this.problem(r.problem, r.after, r.offerLogs ? "error" : "warning");

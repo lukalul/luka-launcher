@@ -1,18 +1,6 @@
-<script module lang="ts">
-  import { api } from "../lib/api";
-  // one request per account per launcher run (the backend keeps a copy for 6 hours as well)
-  const skins = new Map<string, Promise<string | null>>();
-  function skinOf(uuid: string): Promise<string | null> {
-    let p = skins.get(uuid);
-    if (!p) {
-      p = api.accountSkin(uuid).catch(() => null);
-      skins.set(uuid, p);
-    }
-    return p;
-  }
-</script>
-
 <script lang="ts">
+  import { face, skinOf } from "../lib/skin";
+
   // Microsoft accounts show their real skin's face and hat layer; offline
   // accounts, or a skin that cannot be had, get a blocky 8x8 head drawn here, its colours from the account's UUID.
   let { seed, size = 32, microsoft = false }: { seed: string; size?: number; microsoft?: boolean } = $props();
@@ -27,39 +15,7 @@
     });
   });
 
-  const HAIR = ["#2f2219", "#4a2f1c", "#6b4527", "#23232b", "#8a6a3c", "#5a2b22"];
-  const SKIN = [
-    ["#d7a57f", "#c08e69"],
-    ["#c4936b", "#ad7d57"],
-    ["#a8754f", "#91623f"],
-    ["#7d5236", "#6a442b"],
-  ];
-  const EYES = ["#4a6fb5", "#5b4332", "#3f7a5a", "#6a5aa8"];
-
-  // H hair, S skin, s shade, W eye white, E iris, M mouth
-  const FACE = ["HHHHHHHH", "HHHHHHHH", "HSSSSSSH", "SSSSSSSS", "SWESSEWS", "SSSssSSS", "SSMMMMSS", "SSSSSSSS"];
-
-  function hash(text: string) {
-    let h = 2166136261;
-    for (const c of text) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
-    return h >>> 0;
-  }
-
-  const pixels = $derived.by(() => {
-    const h = hash(seed);
-    const [skin, shade] = SKIN[(h >>> 3) % SKIN.length];
-    const colour: Record<string, string> = {
-      H: HAIR[h % HAIR.length],
-      S: skin,
-      s: shade,
-      W: "#f2eee8",
-      E: EYES[(h >>> 7) % EYES.length],
-      M: shade,
-    };
-    const out: { x: number; y: number; fill: string }[] = [];
-    FACE.forEach((row, y) => [...row].forEach((k, x) => out.push({ x, y, fill: colour[k] })));
-    return out;
-  });
+  const pixels = $derived(face(seed));
 </script>
 
 <span class="av" style:width={`${size}px`} style:height={`${size}px`} aria-hidden="true">

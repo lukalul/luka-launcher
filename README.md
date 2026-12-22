@@ -1,11 +1,11 @@
-# luka launcher (next)
+# luka launcher
 
 A new desktop launcher for luka: Tauri 2 (Rust + the system WebView2) with a Svelte 5 + TypeScript window. It is meant
 to replace the Java Swing launcher's look while doing the same work, on the same files: it reads and writes the same
 `launcher.properties` and `accounts.properties`, checks the same signed update list, and installs into the same folder
 layout, so a player can switch between the two launchers without losing settings, accounts or downloads.
 
-Status: 2.0.0, ready to ship with luka V2 (not released yet, not code-signed). Licence: GPL-3.0-or-later (LICENSE),
+Status: the launcher luka ships today, on Windows and Linux (not code-signed). Licence: GPL-3.0-or-later (LICENSE),
 like the rest of luka ([lukalul/luka-client](https://github.com/lukalul/luka-client)). What it connects to:
 PRIVACY.md. Parts by others: THIRD_PARTY_NOTICES.md.
 
@@ -87,6 +87,7 @@ src-tauri/src/               the launcher itself (Rust)
   game.rs                    the game's command line (1.8.9, 1.7.10, 1.21.11), start, output, exit
   diagnosis.rs               plain-words problems (ported texts), crash and Windows-block detection, GPU/CPU names
   msauth.rs                  Microsoft device-code sign-in -> Xbox -> XSTS -> Minecraft
+  linux.rs                   Linux only: menu entry, videos folder, graphics card names, NVIDIA window fix, background priority
   report.rs scrub.rs         Send logs (zip, secrets and personal details removed) and LogScrub
 src-tauri/res/               classpath and Java flag lists for 1.8.9 and 1.7.10 (copied from luka-launcher/res)
 ```
@@ -124,28 +125,24 @@ batches.
 
 ## Design
 
-The bar: calm, consistent, professional. One accent, real hierarchy, aligned edges, short purposeful motion.
+The bar: calm, consistent, professional. One picture from the game, dark glass on it, one white button, real
+hierarchy, aligned edges, short purposeful motion.
 
-**Colour** (tokens in `src/app.css`)
+**Window**: a picture taken in luka fills it (`src/assets/scene-*.webp`, one per Minecraft version; pages other than
+Play get the soft copy `scene-blur.webp`). Left an 84 px rail: Play, Replays, News, Settings, and the account's head at
+the bottom. Play shows the account's character (`Player.svelte`: a 2D canvas, drawn only when the pointer moves), what
+is new, the player's own servers and one bar with version, renderer, folder, log and the Play button.
 
-| Token | Value | Use |
-| --- | --- | --- |
-| `--bg` / `--bg-sunken` | #0C0910 / #09070C | window / title bar, sidebar, inputs, log |
-| `--surface-1..3` | #121017 / #17141E / #1E1A27 | cards / hover, selected / raised (pills, menus) |
-| `--border` / `--border-strong` | #231E2C / #312A3D | 1 px separators and card edges / control edges |
-| `--text` / `--text-2` / `--text-3` | #EDE9F4 / #A8A1B5 / #6F687D | primary / secondary / captions and hints |
-| `--accent` | #9E59FF | Play button, active nav marker, primary buttons, slider fill, checkboxes, focus ring. Nothing else. |
-| `--lavender` | #C9A6FF | links, active nav icon, small tags |
-| `--ok` `--warn` `--danger` | #5CC28A #F2A93B #F06A6A | notification icons, the Playing dot, warnings, destructive actions, invalid fields |
-
-No gradients except one faint radial glow behind the mark on Play. No glass, no glow on buttons.
+**Colour**: tokens in `src/app.css`; components use tokens only. White is for the one main action of a view (Play, Open
+the editor, Sign in). Violet `--accent` marks what is chosen, focus and progress. Glass (`--glass`, `--glass-line`)
+only for things that lie on the picture; pages use the plain surfaces.
 
 **Type**: Inter Variable (OFL, bundled via @fontsource), Cascadia Mono/Consolas for paths, codes and logs.
 Scale 11 (caption: uppercase, 600, +0.06em) / 12 (hints, descriptions) / 13 (body, controls) / 15 (dialog and
 section titles, Play label) / 20 (page titles) / 28 (Play hero). Weights 400 / 500 (controls, labels) / 600 (titles).
 
 **Spacing**: 8 px grid: 4 (icon to label, label to hint), 8, 16, 24, 32, 40, 48. Page padding 24 top, 32 sides.
-Controls 32 px high, Play 48. Radius 6 (controls) and 10 (cards, dialogs). Window 1000x620 (min 900x580, max 1400x900).
+Controls 32 px high, Play 52. Radius 8 (controls) and 14 (cards, dialogs). Window 1000x620 (min 900x580, max 1400x900).
 
 **Messages**: no message boxes and no status bar. Anything the player should know goes through `notify()` (bottom
 right, newest nearest the corner, at most four): info and success close after 4 s, warnings after 6 s, errors stay until

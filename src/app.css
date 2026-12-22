@@ -1,8 +1,9 @@
 /*
  * luka launcher design tokens. Rules (also in README "Design"):
  * - spacing on an 8 px grid (4 only for tight pairs: icon + label, label + hint);
- * - one accent (#9E59FF), used for the Play button, the active nav marker, focus rings and selected states only;
- * - surfaces step up in lightness, separated by 1 px borders, no gradients except the one faint glow behind the mark;
+ * - a picture from the game lies under everything; panels are dark glass (no live blur: it costs too much without a
+ *   graphics card), main buttons are white as in luka's menus in the game;
+ * - the purple accent marks small things only: the news dot, switches, sliders, focus rings;
  * - motion 120 / 180 / 220 ms with the "out" curve, nothing loops except progress and the Playing dot;
  *   prefers-reduced-motion turns all of it off.
  */
@@ -12,18 +13,18 @@
   color-scheme: dark;
 
   /* surfaces */
-  --bg: #0c0910;
-  --bg-sunken: #09070c;
-  --surface-1: #121017;
-  --surface-2: #17141e;
-  --surface-3: #1e1a27;
-  --border: #231e2c;
-  --border-strong: #312a3d;
+  --bg: #0b0915;
+  --bg-sunken: #0a0812;
+  --surface-1: #131020;
+  --surface-2: #1a1629;
+  --surface-3: #221d33;
+  --border: #28223a;
+  --border-strong: #3a3250;
 
   /* text */
-  --text: #ede9f4;
-  --text-2: #a8a1b5;
-  --text-3: #6f687d;
+  --text: #f2eff9;
+  --text-2: #b4adc6;
+  --text-3: #827a97;
 
   /* brand */
   --accent: #9e59ff;
@@ -32,6 +33,11 @@
   --accent-soft: rgba(158, 89, 255, 0.12);
   --accent-line: rgba(158, 89, 255, 0.45);
   --lavender: #c9a6ff;
+
+  /* glass over the picture */
+  --glass: rgba(13, 10, 26, 0.62);
+  --glass-hover: rgba(34, 28, 58, 0.72);
+  --glass-line: rgba(255, 255, 255, 0.1);
 
   /* status */
   --ok: #5cc28a;
@@ -52,8 +58,8 @@
   --s6: 40px;
   --s7: 48px;
 
-  --radius: 6px;
-  --radius-lg: 10px;
+  --radius: 8px;
+  --radius-lg: 14px;
 
   /* motion */
   --fast: 120ms;
@@ -63,7 +69,7 @@
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
 
   --titlebar: 40px;
-  --sidebar: 216px;
+  --sidebar: 84px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -165,6 +171,15 @@ textarea {
 
 /* ---- shared pieces ---- */
 
+/* the title of a page (Play has its own, larger one) */
+.page > header h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: #fff;
+}
+
 .caption {
   font-size: 11px;
   font-weight: 600;
@@ -182,8 +197,8 @@ textarea {
 }
 
 .card {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
+  background: var(--glass);
+  border: 1px solid var(--glass-line);
   border-radius: var(--radius-lg);
 }
 
@@ -217,15 +232,17 @@ textarea {
   opacity: 0.5;
 }
 .btn.primary {
-  background: var(--accent);
+  background: #fff;
   border-color: transparent;
-  color: #fff;
+  color: #14101f;
+  font-weight: 600;
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: #e6e0f5;
+  border-color: transparent;
 }
 .btn.primary:active:not(:disabled) {
-  background: var(--accent-press);
+  background: #d3cae8;
 }
 .btn.ghost {
   background: transparent;
@@ -280,4 +297,39 @@ textarea {
 }
 .link:hover {
   color: #ddc8ff;
+}
+
+/* a labelled check box (dialogs) */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  color: var(--text);
+  cursor: pointer;
+}
+.check input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.box {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-sunken);
+  transition:
+    background var(--fast) var(--ease),
+    border-color var(--fast) var(--ease);
+}
+.check input:checked + .box {
+  background: var(--accent);
+  border-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8.5l2.5 2.5L12 5.5'/%3E%3C/svg%3E");
+}
+.check input:focus-visible + .box {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
 }

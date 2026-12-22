@@ -99,6 +99,28 @@ impl Props {
         std::fs::write(&tmp, self.to_text(comment))?;
         crate::util::rename_retry(&tmp, path)
     }
+
+    /// `save` for a file with a sign-in in it: on Linux only this user can read it, from its first byte on. The new
+    /// file takes the old one's place, so one that others could read is private afterwards.
+    pub fn save_private(&self, path: &Path, comment: &str) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let tmp = path.with_extension("properties.tmp");
+            // one left over from a stopped start would keep its own rights
+            let _ = std::fs::remove_file(&tmp);
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            f.write_all(self.to_text(comment).as_bytes())?;
+            drop(f);
+            crate::util::rename_retry(&tmp, path)
+        }
+        #[cfg(not(unix))]
+        self.save(path, comment)
+    }
 }
 
 fn decode(bytes: &[u8]) -> String {
@@ -206,6 +228,30 @@ mod tests {
         let back = Props::parse(&p.to_text("test"));
         assert_eq!(back.get("javaArgs"), Some("-Dx=\"a b\" C:\\path"));
         assert_eq!(back.get("name"), Some("Zoë"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_only_for_its_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("luka-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("made-up.properties");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mut p = Props::default();
+        p.set("0.refresh", "not-a-token");
+        p.save_private(&file, "test").unwrap();
+        assert_eq!(mode(&file), 0o600);
+        // an older file and a left-over temporary one, readable for everyone
+        for f in [&file, &dir.join("made-up.properties.tmp")] {
+            std::fs::write(f, "0.refresh=old\n").unwrap();
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        p.save_private(&file, "test").unwrap();
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(Props::load(&file).get("0.refresh"), Some("not-a-token"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

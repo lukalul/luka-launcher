@@ -28,6 +28,9 @@ export interface SettingsView {
   discordStatus: boolean;
   nvOptimize: boolean;
   noHitDelay: boolean;
+  /** SubFrame, the replay mod, is installed */
+  replays: boolean;
+  nowPlaying: boolean;
   customMsApp: boolean;
   launcherDir: string;
   gameDir: string;
@@ -36,6 +39,10 @@ export interface SettingsView {
 export interface Release {
   version: string;
   notes: string[];
+  /** headings, each with how many of the notes belong to it; empty on older lists */
+  sections: { title: string; count: number }[];
+  /** the notes (by index) that have a picture */
+  pictures: { note: number; alt: string }[];
 }
 
 export interface ManifestView {
@@ -75,6 +82,38 @@ export interface Progress {
   phase: "idle" | "preparing" | "running";
 }
 
+/** A server from the chosen version's own server list. */
+/** Another Minecraft folder on this PC and what luka can take from it. */
+export interface OtherClient {
+  name: string;
+  path: string;
+  used: number;
+  options: number;
+  servers: number;
+  packs: number;
+  /** How many of luka's mods its own settings say something about. */
+  mods: number;
+}
+
+export interface SavedServer {
+  name: string;
+  address: string;
+  /** Its picture as a data: URL. */
+  icon: string | null;
+}
+
+export interface Recording {
+  path: string;
+  name: string;
+  mc: string;
+  bytes: number;
+  modified: number;
+  duration: number | null;
+  kills: number | null;
+  /** One picture from it as a data: URL, when the editor has made one. */
+  picture: string | null;
+}
+
 export interface Built {
   files: string[];
   bytes: number;
@@ -96,6 +135,7 @@ export const api = {
   setSetting: (key: string, value: string) => call<SettingsView>("set_setting", { key, value }),
   javaArgsWarning: (text: string) => call<string>("java_args_warning", { text }),
   cachedManifest: () => call<ManifestView | null>("cached_manifest"),
+  newsPicture: (version: string, note: number) => call<string>("news_picture", { version, note }),
   loadManifest: () => call<ManifestView>("load_manifest"),
   refreshIdekAccess: () => call<boolean>("refresh_idek_access"),
   chooseVersion: (id: string) => call<SettingsView>("choose_version", { id }),
@@ -108,11 +148,16 @@ export const api = {
   addOffline: (name: string) => call<Account[]>("add_offline_account", { name }),
   microsoftSignIn: () => call<Account[]>("microsoft_sign_in"),
   cancelMicrosoftSignIn: () => call<void>("cancel_microsoft_sign_in"),
-  play: () => call<PlayResult>("play"),
+  play: (server: string | null) => call<PlayResult>("play", { server }),
+  savedServers: () => call<SavedServer[]>("saved_servers"),
+  otherClients: () => call<OtherClient[]>("other_clients"),
+  bringOver: (path: string, what: { options: boolean; servers: boolean; packs: boolean; mods: boolean }) => call<{ options: number; servers: number; packs: number; mods: number }>("bring_over", { path, ...what }),
+  recordings: () => call<Recording[]>("recordings"),
   repair: () => call<string>("repair"),
   logParts: () => call<[string, string][]>("log_parts"),
   previewLogs: (parts: string[]) => call<Built>("preview_logs", { parts }),
   sendLogs: (note: string, parts: string[], crash: boolean) => call<string>("send_logs", { note, parts, crash }),
+  openEditor: (recording: string | null = null) => call<void>("open_editor", { recording }),
   openFolder: (which: "game" | "launcher") => call<void>("open_folder", { which }),
   openLink: (url: string) => call<void>("open_link", { url }),
   updateLauncher: () => call<string>("update_launcher"),

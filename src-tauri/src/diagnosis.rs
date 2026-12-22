@@ -143,9 +143,9 @@ pub fn matches(text: &str) -> Option<Problem> {
         "native memory allocation (mmap) failed",
     ]) {
         return problem(
-            "Not enough free memory for the RAM you set",
-            "This PC did not have enough free memory for the RAM set in Settings. Lower it (2 GB is plenty for most \
-             players) and close programs you do not need, then press Play.",
+            "This PC ran out of free memory",
+            "This PC had no free memory left for the game. Close programs you do not need, such as browsers, then press \
+             Play. If RAM in Settings is above 2 GB, lower it: 2 GB is plenty for most players.",
             false,
         );
     }
@@ -280,6 +280,22 @@ pub fn crash_of(game_dir: &Path, code: i32, started: u128) -> Option<String> {
     if code != 0 { Some(format!("exit code {code}")) } else { None }
 }
 
+/// True when a crash report written since the start blames something other than the renderer, so switching to Normal
+/// would not help: neither its error nor its stack names the renderer, a graphics library or a mod that failed to load.
+pub fn crashed_elsewhere(game_dir: &Path, started: u128) -> bool {
+    files_in(&game_dir.join("crash-reports"), |n| n.ends_with(".txt"))
+        .iter()
+        .any(|f| written_since(f, started) && not_the_renderer(&head(f, started)))
+}
+
+fn not_the_renderer(report: &str) -> bool {
+    let t = report.to_lowercase();
+    let Some(from) = t.find("description:") else { return false };
+    let Some(len) = t[from..].find("a detailed walkthrough") else { return false };
+    let error = &t[from..from + len];
+    error.contains("\tat ") && !any(error, &["vulkan", "astatine", "lwjgl", "glfw", "opengl", "mixin.transformer", "mixin apply", "unsatisfiedlink"])
+}
+
 /// True when a crash report written since the start says Windows refused one of the game's DLLs.
 pub fn is_windows_blocked(game_dir: &Path, started: u128) -> bool {
     files_in(&game_dir.join("crash-reports"), |n| n.ends_with(".txt")).iter().any(|f| {
@@ -289,12 +305,12 @@ pub fn is_windows_blocked(game_dir: &Path, started: u128) -> bool {
     })
 }
 
-/// The graphics card's name as Windows lists it ("" when unknown); several cards are joined with " / ".
+/// The graphics card's name as the system lists it ("" when unknown); several cards are joined with " / ".
 pub fn gpu_name() -> String {
     static GPU: OnceLock<String> = OnceLock::new();
     GPU.get_or_init(|| {
         if !cfg!(windows) {
-            return String::new();
+            return crate::linux::gpu_name();
         }
         let out = crate::util::quiet_command("reg")
             .args([
@@ -371,6 +387,28 @@ pub fn vulkan_driver_present() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chip_without_a_complete_driver_is_sent_to_normal() {
+        let p = matches(
+            "java.lang.RuntimeException: No Vulkan device can present to the window (Intel(R) HD Graphics 4400 (HSW GT2) \
+             has no complete Vulkan driver)",
+        )
+        .expect("known");
+        assert!(p.vulkan && p.title.contains("does not support Vulkan"));
+    }
+
+    #[test]
+    fn only_the_renderers_own_crash_switches_to_normal() {
+        let report = |error: &str, at: &str| {
+            format!("---- Minecraft Crash Report ----\nDescription: Initializing game\n\n{error}\n\tat {at}\n\nA detailed walkthrough of the error\n\tLWJGL: 3.4.1\n")
+        };
+        assert!(not_the_renderer(&report("org.quiltmc.parsers.json.MalformedSyntaxException: $", "knot//net.ornithemc.osl.core.api.json.JsonFile.close(JsonFile.java:72)")));
+        assert!(!not_the_renderer(&report("java.lang.IllegalStateException: no surface", "knot//net.vulkanmod.vulkan.Vulkan.init(Vulkan.java:1)")));
+        assert!(!not_the_renderer(&report("java.lang.RuntimeException: Mixin transformation failed", "org.spongepowered.asm.mixin.transformer.MixinProcessor.x(X.java:1)")));
+        assert!(!not_the_renderer(&report("java.lang.IllegalStateException", "org.lwjgl.system.Checks.check(Checks.java:1)")));
+        assert!(!not_the_renderer("Description: cut off"));
+    }
 
     #[test]
     fn known_texts() {

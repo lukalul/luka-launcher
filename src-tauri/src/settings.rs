@@ -4,7 +4,7 @@
 use crate::props::Props;
 use crate::util::{self, Res};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_MS_CLIENT_ID: &str = "00000000402b5328";
 pub const DEFAULT_UPDATE_URL: &str = "https://client.luka.wtf/update.json";
@@ -12,6 +12,9 @@ pub const DEFAULT_UPDATE_URL: &str = "https://client.luka.wtf/update.json";
 pub struct Settings {
     values: Props,
 }
+
+/// The luka mods a player can do without: setting, and how the jar is named.
+pub const OPTIONAL_MODS: [(&str, &str); 2] = [("replays", "subframe-"), ("nowPlaying", "nowplaying-")];
 
 fn file() -> PathBuf {
     util::root().join("launcher.properties")
@@ -77,6 +80,12 @@ impl Settings {
         self.values.get_or("noHitDelay", "false").trim() == "true"
     }
 
+    /// luka mods the player switched off (`replays=false`, `nowPlaying=false`), as their jars' names begin. They are kept
+    /// in this file, not in the mods folder, so an update that brings a new jar does not bring them back.
+    pub fn mods_off(&self) -> Vec<&'static str> {
+        OPTIONAL_MODS.iter().filter(|(key, _)| self.values.get_or(key, "true").trim() == "false").map(|(_, jar)| *jar).collect()
+    }
+
     pub fn java_args_text(&self) -> String {
         self.values.get_or("javaArgs", "").trim().to_string()
     }
@@ -97,10 +106,23 @@ impl Settings {
 
     /// Changes one key and saves at once (read again first, so nothing another program wrote meanwhile is lost).
     pub fn set(key: &str, value: &str) -> Res<()> {
-        let mut fresh = Props::load(&file());
-        fresh.set(key, value);
-        fresh.save(&file(), "luka launcher").map_err(|e| format!("Could not save the settings: {e}"))
+        set_in(&file(), key, value)
     }
+}
+
+/// Nothing is written when the file is there but cannot be read: saving then would drop every other setting.
+fn set_in(file: &Path, key: &str, value: &str) -> Res<()> {
+    let mut read = Props::load_strict(file);
+    for _ in 0..5 {
+        if read.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100)); // a virus scanner may hold it for a moment
+        read = Props::load_strict(file);
+    }
+    let mut fresh = read.map_err(|e| format!("Could not read the settings, so nothing was changed: {e}"))?;
+    fresh.set(key, value);
+    fresh.save(file, "luka launcher").map_err(|e| format!("Could not save the settings: {e}"))
 }
 
 /// Below this much memory a PC counts as small: 8 GB laptops, whose built-in graphics also take their memory from it.
@@ -271,6 +293,8 @@ pub struct SettingsView {
     pub discord_status: bool,
     pub nv_optimize: bool,
     pub no_hit_delay: bool,
+    pub replays: bool,
+    pub now_playing: bool,
     pub custom_ms_app: bool,
     pub launcher_dir: String,
     pub game_dir: String,
@@ -292,6 +316,8 @@ pub fn view() -> SettingsView {
         discord_status: s.get("discordStatus", "true").trim() == "true",
         nv_optimize: s.get("nvOptimize", "true").trim() == "true",
         no_hit_delay: s.no_hit_delay(),
+        replays: !s.mods_off().contains(&"subframe-"),
+        now_playing: !s.mods_off().contains(&"nowplaying-"),
         custom_ms_app: s.ms_client_id() != DEFAULT_MS_CLIENT_ID,
         launcher_dir: util::root().display().to_string(),
         // idek keeps its options, packs and screenshots in its own folder
@@ -328,7 +354,7 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
             }
             Settings::set("onLaunch", value)
         }
-        "discordStatus" | "nvOptimize" | "noHitDelay" => {
+        "discordStatus" | "nvOptimize" | "noHitDelay" | "replays" | "nowPlaying" => {
             if value != "true" && value != "false" {
                 return Err("Expected true or false".into());
             }
@@ -342,6 +368,34 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_file_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("luka-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("launcher.properties");
+        set_in(&file, "ramMb", "4096").unwrap(); // not there yet: made
+        set_in(&file, "renderer", "vulkan").unwrap();
+        let p = Props::load(&file);
+        assert_eq!((p.get("ramMb"), p.get("renderer")), (Some("4096"), Some("vulkan")));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let before = std::fs::read(&file).unwrap();
+            // opened by another program that shares nothing
+            let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+            assert!(set_in(&file, "onLaunch", "hide").is_err());
+            drop(held);
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+        }
+        // a folder in its place cannot be read on any system
+        let odd = dir.join("odd.properties");
+        std::fs::create_dir_all(&odd).unwrap();
+        assert!(set_in(&odd, "ramMb", "2048").is_err());
+        assert!(odd.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn java_args_rules() {

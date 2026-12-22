@@ -7,18 +7,25 @@
 //! - `ms-code` `{code, url}`, `ms-status` text: Microsoft sign-in
 
 mod accounts;
+mod axolotl;
 mod dev;
 mod diagnosis;
+pub mod editor;
+mod editor_app;
 mod game;
 mod idek;
 mod lukaapi;
 mod install;
+mod linux;
 mod manifest;
 mod msauth;
+mod news;
+mod otherclients;
 mod props;
 mod report;
 mod scrub;
 mod selfupdate;
+mod servers;
 mod settings;
 mod settingsync;
 mod skins;
@@ -174,6 +181,18 @@ async fn load_manifest(state: tauri::State<'_, AppState>) -> Res<manifest::Manif
     let view = manifest::view(&loaded.json, loaded.from_cache);
     *state.manifest.lock().unwrap() = Some(loaded.json);
     Ok(view)
+}
+
+/// The picture of one note on the News page, as a `data:` address.
+#[tauri::command]
+async fn news_picture(version: String, note: u64, state: tauri::State<'_, AppState>) -> Res<String> {
+    let fresh = state.manifest.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let list = fresh.or_else(manifest::load_cached).ok_or("No update list yet")?;
+        news::load(&list, &version, note)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Picks the version the next Play starts: offered by the list, or already installed earlier.
@@ -395,7 +414,10 @@ fn cancel_microsoft_sign_in(state: tauri::State<'_, AppState>) {
 
 /// Update check, install or mod sync, sign-in, then the game; waits for it to close and explains a failure.
 #[tauri::command]
-async fn play(app: AppHandle, state: tauri::State<'_, AppState>) -> Res<PlayResult> {
+async fn play(app: AppHandle, state: tauri::State<'_, AppState>, server: Option<String>) -> Res<PlayResult> {
+    if server.as_deref().is_some_and(|s| !servers::valid(s)) {
+        return Err("That is not a server address".into());
+    }
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err("luka is already getting ready".into());
     }
@@ -405,7 +427,7 @@ async fn play(app: AppHandle, state: tauri::State<'_, AppState>) -> Res<PlayResu
     let app2 = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let st = app2.state::<AppState>();
-        let out = run_play(&app2, &st);
+        let out = run_play(&app2, &st, server.as_deref());
         if let Err(e) = &out {
             log_line(&st, &format!("ERROR: {e}"), true);
         }
@@ -458,7 +480,7 @@ fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(Value, Ga
     Ok((manifest, v))
 }
 
-fn run_play(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
+fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayResult> {
     if Settings::load().version_id() == idek::ID {
         return run_idek(app, st);
     }
@@ -480,7 +502,10 @@ fn run_play(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     let java = install::find_usable_runtime(root).ok_or("Java is missing. Press Play again to download it.")?;
     let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
     let logf = |line: &str| log_line(st, line, true);
-    let prepared = game::prepare(root, &v, &settings, &id, &java, &progress, &logf)?;
+    let mut prepared = game::prepare(root, &v, &settings, &id, &java, &progress, &logf)?;
+    if let Some(s) = server {
+        game::join(&mut prepared.command, &v, s);
+    }
     log_line(st, &format!("Command: {}", game::printable(&prepared.command, &id.access_token)), true);
     if std::env::var("LUKA_NEXT_AUTOTEST").as_deref() == Ok("dryrun") {
         return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false });
@@ -577,7 +602,7 @@ fn after_game(st: &AppState, game_dir: &std::path::Path, code: i32, tail: &str, 
     let blocked = code != 0 && diagnosis::is_windows_blocked(game_dir, started);
     let early = if code != 0 && !blocked { diagnosis::explain(game_dir, started, tail) } else { None };
     let quick = util::now_ms().saturating_sub(started) < 45_000;
-    if code != 0 && settings.renderer() == "vulkan" && quick && !game::game_got_going(game_dir) && early.as_ref().map(|p| p.vulkan).unwrap_or(true) {
+    if code != 0 && settings.renderer() == "vulkan" && quick && !game::game_got_going(game_dir) && early.as_ref().map(|p| p.vulkan).unwrap_or_else(|| !diagnosis::crashed_elsewhere(game_dir, started)) {
         let _ = settings::set_from_ui("renderer", "normal");
         let why = if blocked { diagnosis::windows_blocked() } else { early.unwrap_or_else(diagnosis::vulkan_start_failed) };
         log_line(st, &format!("{}: {}", why.title, why.help), true);
@@ -678,6 +703,54 @@ fn open_folder(which: String) -> Res<()> {
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Opens the video editor: this same program started again with `--editor`, so it stays when the launcher closes.
+#[tauri::command]
+fn open_editor(recording: Option<String>) -> Res<()> {
+    editor_app::open(recording.as_deref())
+}
+
+/// The servers saved in the chosen version (none for idek, which has a list of its own).
+#[tauri::command]
+async fn saved_servers() -> Vec<servers::SavedServer> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let id = Settings::load().version_id();
+        if id == idek::ID { vec![] } else { servers::saved(&GameVersion::of(&id).home(util::root()).join("game")) }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Other Minecraft folders on this PC with something to bring over.
+#[tauri::command]
+async fn other_clients() -> Vec<otherclients::Found> {
+    tauri::async_runtime::spawn_blocking(otherclients::find).await.unwrap_or_default()
+}
+
+/// Brings controls and options, servers, resource packs and HUD settings from one of them into luka. Not while the game runs: it
+/// writes its own options when it closes.
+#[tauri::command]
+async fn bring_over(state: tauri::State<'_, AppState>, path: String, options: bool, servers: bool, packs: bool, mods: bool) -> Res<otherclients::Brought> {
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("Close the game first".into());
+    }
+    let out = tauri::async_runtime::spawn_blocking(move || otherclients::bring(&path, otherclients::Want { options, servers, packs, mods })).await.map_err(|e| e.to_string()).and_then(|r| r);
+    state.busy.store(false, Ordering::SeqCst);
+    out
+}
+
+/// Every recording, newest first. What is not known yet about a file is worked out after the answer; `recordings-read`
+/// says when.
+#[tauri::command]
+async fn recordings(app: AppHandle) -> Res<Vec<editor::Take>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        editor::takes(move || {
+            let _ = app.emit("recordings-read", ());
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Opens a link in the browser; only luka's own pages and the sign-in pages.
 #[tauri::command]
 fn open_link(url: String) -> Res<()> {
@@ -705,6 +778,11 @@ fn dev_hooks() -> (Option<String>, Option<String>, Option<String>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    linux::before_the_window();
+    if editor_app::wanted() {
+        return editor_app::run();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
@@ -715,6 +793,7 @@ pub fn run() {
             java_args_warning,
             cached_manifest,
             load_manifest,
+            news_picture,
             refresh_idek_access,
             choose_version,
             choose_renderer,
@@ -733,6 +812,11 @@ pub fn run() {
             open_folder,
             open_link,
             update_launcher,
+            open_editor,
+            saved_servers,
+            other_clients,
+            bring_over,
+            recordings,
             account_skin,
             dev_hooks
         ])
@@ -744,6 +828,8 @@ pub fn run() {
                 }
             }
             util::log(&format!("luka launcher (next) {} started, folder {}", env!("CARGO_PKG_VERSION"), util::root().display()));
+            #[cfg(target_os = "linux")]
+            linux::menu_entry();
             // luka (2026-12-05): the window is made here instead of from tauri.conf.json ("create": false), so it can
             // draw without the graphics card after WebView2's GPU process kept dying (webview_guard.rs)
             let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("no main window in tauri.conf.json")?;

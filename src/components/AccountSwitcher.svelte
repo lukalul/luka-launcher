@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The menu above the sidebar's account card: switch with one click, add an offline account by typing a name and
+  // The menu beside the rail's account head: switch with one click, add an offline account by typing a name and
   // pressing Enter, sign in with Microsoft, or open the Accounts screen.
   import Check from "@lucide/svelte/icons/check";
   import LogIn from "@lucide/svelte/icons/log-in";
@@ -64,8 +64,8 @@
 <style>
   .menu {
     position: absolute;
-    left: 0;
-    bottom: calc(100% + var(--s2));
+    left: calc(100% + var(--s2));
+    bottom: 0;
     width: 248px;
     padding: 6px;
     border-radius: var(--radius-lg);

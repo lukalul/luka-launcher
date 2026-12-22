@@ -50,6 +50,12 @@ fn default_root() -> PathBuf {
     base.join("luka")
 }
 
+/// Whether this start uses the folder luka has when nothing names another one.
+#[cfg(target_os = "linux")]
+pub fn usual_root() -> bool {
+    root() == default_root()
+}
+
 /// A line in `launcher.log` (the file the Java launcher writes too), with sign-in secrets taken out first.
 pub fn log(line: &str) {
     let clean = crate::scrub::clean(line);

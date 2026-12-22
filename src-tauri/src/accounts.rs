@@ -77,7 +77,7 @@ fn write(store: &Store) -> Res<()> {
         p.set(&format!("{i}.uuid"), &a.uuid);
         p.set(&format!("{i}.refresh"), &a.refresh);
     }
-    p.save(&file(), "luka accounts (the refresh token is a login: keep this file private)")
+    p.save_private(&file(), "luka accounts (the refresh token is a login: keep this file private)")
         .map_err(|e| format!("Could not save the accounts: {e}"))
 }
 

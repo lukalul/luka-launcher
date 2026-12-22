@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The launcher window: its own title bar (drag, minimize, close) and the app's commands.",
-  "windows": ["main"],
+  "windows": ["main", "editor"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

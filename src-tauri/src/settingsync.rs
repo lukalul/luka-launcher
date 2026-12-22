@@ -7,6 +7,9 @@
 //! luka 1.8.9 and 1.7.10 keep their own values: only settings changed after the first sync are written into them,
 //! plus settings they do not have at all; idek gets the whole set. A resource pack switch (`packFeatures`) a game has
 //! no row for is never written into it (1.7.10 would apply it with no way to turn it back).
+//! A setting that turns up in a game for the first time is not a change: the installer's first `options.txt` holds two
+//! lines and the game writes the rest (its defaults) later. Such a value never replaces one the set already has. An
+//! `options.txt` the game has not written yet gets the set's other options as extra lines.
 
 use crate::util::Res;
 use serde_json::{Map, Value};
@@ -325,7 +328,29 @@ fn read_options(game: Game, text: &str, flat: &mut Flat) {
     }
 }
 
-/// The options text with the set's values in place (only names the file already has).
+/// Every luka game writes this option whenever it saves; a file without it is still the installer's own.
+const WRITTEN_BY_GAME: &str = "mouseSensitivity:";
+
+/// A set value as `game` stores it: 1.7.10's clouds are only on or off.
+fn luka_value<'a>(game: Game, key: &str, v: &'a str) -> &'a str {
+    if game == Game::Luka17 && key == "opt:renderClouds" && v == "fast" { "true" } else { v }
+}
+
+/// The set's options a luka file has no line for, as lines.
+fn missing_options(game: Game, text: &str, set: &Flat) -> Vec<String> {
+    let has: BTreeSet<String> = text.lines().filter_map(|l| luka_key(game, luka_line(l)?.0)).collect();
+    set.iter()
+        .filter(|(k, _)| !has.contains(*k))
+        .filter_map(|(k, v)| {
+            let name = k.strip_prefix("opt:").filter(|n| !SKIP.contains(n))?;
+            let name = if game == Game::Luka17 && name == "renderClouds" { "clouds" } else { name };
+            Some(format!("{name}:{}", luka_value(game, k, v)))
+        })
+        .collect()
+}
+
+/// The options text with the set's values in place: only names the file already has, except in a file the game has not
+/// written yet (first run), which gets the missing ones too.
 fn write_options(game: Game, text: &str, set: &Flat) -> String {
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -338,11 +363,15 @@ fn write_options(game: Game, text: &str, set: &Flat) -> String {
             })
         } else {
             luka_line(bare).and_then(|(name, v)| {
-                let new = set.get(&luka_key(game, name)?)?;
+                let key = luka_key(game, name)?;
+                let new = luka_value(game, &key, set.get(&key)?);
                 (new != v).then(|| format!("{name}:{new}"))
             })
         };
         out.push(replaced.unwrap_or_else(|| bare.to_owned()));
+    }
+    if game != Game::Idek && !text.lines().any(|l| l.starts_with(WRITTEN_BY_GAME)) {
+        out.extend(missing_options(game, text, set));
     }
     let mut s = out.join(if text.contains("\r\n") { "\r\n" } else { "\n" });
     if text.ends_with('\n') {
@@ -520,6 +549,11 @@ struct State {
     changed: BTreeSet<String>,
 }
 
+/// The same value, also when only the number is written differently ("1" and "1.0").
+fn same_value(a: &str, b: &str) -> bool {
+    a == b || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
+}
+
 /// Merges every game's changes since the last sync and writes the result into `target`. Returns a line for the log.
 pub fn sync(state_file: &Path, places: &Places, target: Game) -> Res<String> {
     let first = !state_file.exists();
@@ -554,10 +588,17 @@ pub fn sync(state_file: &Path, places: &Places, target: Game) -> Res<String> {
                 }
                 Some(seen) => {
                     for (k, v) in flat {
-                        if seen.get(k) != Some(v) {
-                            state.merged.insert(k.clone(), v.clone());
-                            state.changed.insert(k.clone());
-                            taken += 1;
+                        match seen.get(k) {
+                            Some(old) if same_value(old, v) => {}
+                            Some(_) => {
+                                state.merged.insert(k.clone(), v.clone());
+                                state.changed.insert(k.clone());
+                                taken += 1;
+                            }
+                            // First seen in this game: recorded, never put over the set's value.
+                            None => {
+                                state.merged.entry(k.clone()).or_insert_with(|| v.clone());
+                            }
                         }
                     }
                     *seen = flat.clone();
@@ -813,6 +854,66 @@ mod tests {
         let cbui: Value = serde_json::from_str(&get(&pl.luka18.join("config/cbui.json"))).unwrap();
         assert_eq!(cbui["options"]["packFeatures"]["luka.customSky"], Value::Bool(true));
         assert_eq!(cbui["options"]["menuFps"], Value::from(60));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_run_does_not_reset_the_other_game() {
+        let dir = std::env::temp_dir().join(format!("luka-settingsync-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pl = places(&dir);
+        let state = dir.join("settings-sync.json");
+        let own18 = "fov:0.6\nmouseSensitivity:0.3\nguiScale:2\nmaxFps:144\nrenderClouds:fast\nsoundCategory_master:0.25\nkey_key.forward:17\nkey_Zoom: magnify:46\nresourcePacks:[\"a.zip\"]\n";
+        put(&pl.luka18.join("options.txt"), own18);
+        sync(&state, &pl, Game::Luka18).unwrap();
+
+        // The installer's two lines, then the first Play of 1.7.10: 1.8.9's options come along.
+        put(&pl.luka17.join("options.txt"), "maxFps:260\r\nenableVsync:false\r\n");
+        sync(&state, &pl, Game::Luka17).unwrap();
+        let l17 = get(&pl.luka17.join("options.txt"));
+        for line in ["maxFps:260", "enableVsync:false", "fov:0.6", "mouseSensitivity:0.3", "guiScale:2", "clouds:true", "soundCategory_master:0.25", "key_Zoom: magnify:46"] {
+            assert!(l17.split("\r\n").any(|l| l == line), "{line} in\n{l17}");
+        }
+        assert!(l17.ends_with("\r\n") && !l17.contains("resourcePacks"), "{l17}");
+        assert_eq!(l17.matches("maxFps:").count(), 1);
+        assert_eq!(get(&pl.luka18.join("options.txt")), own18);
+
+        // The game writes its whole file: the same values, and options of its own.
+        touch_later(&pl.luka17.join("options.txt"), &format!("{l17}difficulty:2\r\nanisotropicFiltering:1\r\n"));
+        sync(&state, &pl, Game::Luka18).unwrap();
+        assert_eq!(get(&pl.luka18.join("options.txt")), own18);
+
+        // A change made in 1.7.10 afterwards still reaches 1.8.9.
+        touch_later(&pl.luka17.join("options.txt"), &get(&pl.luka17.join("options.txt")).replace("guiScale:2", "guiScale:3"));
+        sync(&state, &pl, Game::Luka18).unwrap();
+        assert_eq!(get(&pl.luka18.join("options.txt")), own18.replace("guiScale:2", "guiScale:3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A set saved by an older launcher that remembers only the installer's two lines of 1.7.10.
+    #[test]
+    fn a_full_default_file_after_two_remembered_lines_is_no_change() {
+        let dir = std::env::temp_dir().join(format!("luka-settingsync-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pl = places(&dir);
+        let state_file = dir.join("settings-sync.json");
+        let own18 = "fov:0.6\nmouseSensitivity:0.3\nguiScale:2\nmaxFps:144\nkey_key.forward:44\nsoundCategory_master:0.25\n";
+        put(&pl.luka18.join("options.txt"), own18);
+        put(&pl.luka18.join("config/hcfopt.json"), "{\"a\":1}");
+        put(&pl.luka17.join("options.txt"), "maxFps:260\nenableVsync:false\n");
+        let mut state = State { merged: read(&pl, Game::Luka18).unwrap().0, ..State::default() };
+        for g in [Game::Luka18, Game::Luka17] {
+            state.seen.insert(g.id().into(), read(&pl, g).unwrap().0);
+        }
+        put(&state_file, &serde_json::to_string(&state).unwrap());
+        let defaults = "fov:0.0\nmouseSensitivity:0.5\nguiScale:0\nmaxFps:260\nenableVsync:false\nkey_key.forward:17\nsoundCategory_master:1.0\n";
+        touch_later(&pl.luka17.join("options.txt"), defaults);
+        touch_later(&pl.luka17.join("config/hcfopt.json"), "{\"a\":0}");
+        sync(&state_file, &pl, Game::Luka18).unwrap();
+        assert_eq!(get(&pl.luka18.join("options.txt")), own18);
+        assert_eq!(get(&pl.luka18.join("config/hcfopt.json")), "{\"a\":1}");
+        sync(&state_file, &pl, Game::Luka17).unwrap();
+        assert_eq!(get(&pl.luka17.join("options.txt")), defaults);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

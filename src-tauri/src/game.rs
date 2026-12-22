@@ -5,7 +5,7 @@ use crate::install;
 use crate::settings::Settings;
 use crate::util::{self, Res};
 use crate::versions::GameVersion;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -55,11 +55,22 @@ fn encrypted_jars(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Unpacks the platform libraries of natives/*.jar (old versions) into natives-unpacked.
+/// Whether the file at `path` has this size and CRC-32 (the zip's own record of an entry).
+fn same_file(path: &Path, size: u64, crc: u32) -> bool {
+    if std::fs::metadata(path).map(|m| !m.is_file() || m.len() != size).unwrap_or(true) {
+        return false;
+    }
+    let mut sum = flate2::Crc::new();
+    std::fs::read(path).map(|bytes| sum.update(&bytes)).is_ok() && sum.sum() == crc
+}
+
+/// Unpacks the platform libraries of natives/*.jar (old versions) into natives-unpacked. A library already there is kept
+/// when it is the jar's, byte for byte; a damaged or half-written one is replaced.
 fn unpack_natives(home: &Path) -> Res<PathBuf> {
     let target = home.join("natives-unpacked");
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
     let Ok(rd) = std::fs::read_dir(home.join("natives")) else { return Ok(target) };
+    let mut done = HashSet::new();
     for jar in rd.flatten() {
         if !jar.file_name().to_string_lossy().ends_with(".jar") {
             continue;
@@ -73,11 +84,13 @@ fn unpack_natives(home: &Path) -> Res<PathBuf> {
                 continue;
             }
             let out = target.join(&name);
-            if out.is_file() && std::fs::metadata(&out).map(|m| m.len() > 0).unwrap_or(false) {
-                continue; // already unpacked (and maybe in use)
+            // the first jar with a name wins; a right copy is left alone (it may be in use)
+            if !done.insert(name.clone()) || same_file(&out, entry.size(), entry.crc32()) {
+                continue;
             }
-            let mut file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-            std::io::copy(&mut entry, &mut file).map_err(|e| e.to_string())?;
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).map_err(|e| format!("{} is damaged ({e}). Use Repair.", util::file_name(&jar.path())))?;
+            util::write_atomic(&out, &bytes).map_err(|e| format!("Could not unpack {name} (is the game still running?): {e}"))?;
         }
     }
     Ok(target)
@@ -273,6 +286,16 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
     Ok(Prepared { command: c, game_dir })
 }
 
+/// The game joins this server as soon as its title screen is up (luka's own `luka.join`; the modern game can do it
+/// itself).
+pub fn join(command: &mut Vec<String>, v: &GameVersion, address: &str) {
+    if v.modern {
+        command.extend(["--quickPlayMultiplayer".to_string(), address.to_string()]);
+    } else if let Some(at) = command.iter().position(|a| a == "-cp") {
+        command.insert(at, format!("-Dluka.join={address}"));
+    }
+}
+
 /// The running game: its process, and the last `TAIL_LINES` lines of stdout and stderr together (Java's own start-up
 /// errors and the renderer's lines land there).
 pub struct Running {
@@ -361,6 +384,37 @@ pub fn printable(command: &[String], token: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_natives_are_unpacked_again() {
+        use std::io::Write;
+        let home = std::env::temp_dir().join(format!("luka-natives-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("natives")).unwrap();
+        let library: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(home.join("natives/lib.jar")).unwrap());
+        for name in ["META-INF/MANIFEST.MF", "lwjgl.dll", "other.dll"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&library).unwrap();
+        }
+        zip.finish().unwrap();
+        let dir = unpack_natives(&home).unwrap();
+        let (a, b) = (dir.join("lwjgl.dll"), dir.join("other.dll"));
+        assert!(std::fs::read(&a).unwrap() == library && !dir.join("META-INF").exists());
+        std::fs::write(&a, &library[..1200]).unwrap(); // half-written
+        let mut flipped = library.clone();
+        flipped[4000] ^= 1; // the right size, one wrong bit
+        std::fs::write(&b, &flipped).unwrap();
+        unpack_natives(&home).unwrap();
+        assert!(std::fs::read(&a).unwrap() == library && std::fs::read(&b).unwrap() == library);
+        // a right copy is not written again
+        let before = std::fs::metadata(&a).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        unpack_natives(&home).unwrap();
+        assert_eq!(std::fs::metadata(&a).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn fills_placeholders() {

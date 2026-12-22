@@ -145,6 +145,22 @@ pub fn section<'a>(manifest: &'a Value, version: &crate::versions::GameVersion) 
 pub struct Release {
     pub version: String,
     pub notes: Vec<String>,
+    /// Headings, each with how many of the notes belong to it. Empty on older lists.
+    pub sections: Vec<Section>,
+    /// Which notes have a picture (news.rs loads it).
+    pub pictures: Vec<NotePicture>,
+}
+
+#[derive(Serialize)]
+pub struct Section {
+    pub title: String,
+    pub count: u64,
+}
+
+#[derive(Serialize)]
+pub struct NotePicture {
+    pub note: u64,
+    pub alt: String,
 }
 
 #[derive(Serialize)]
@@ -169,6 +185,12 @@ pub fn view(json: &Value, from_cache: bool) -> ManifestView {
                 other => other.to_string(),
             },
             notes: util::arr(&r["notes"]).iter().map(|n| n.as_str().map(|s| s.to_string()).unwrap_or_else(|| n.to_string())).collect(),
+            sections: util::arr(&r["sections"]).iter().map(|s| Section { title: util::s(&s["title"]), count: s["count"].as_u64().unwrap_or(0) }).collect(),
+            pictures: util::arr(&r["pictures"])
+                .iter()
+                .filter(|p| crate::news::picture(p).is_some())
+                .filter_map(|p| Some(NotePicture { note: p["note"].as_u64()?, alt: util::s(&p["alt"]) }))
+                .collect(),
         })
         .collect();
     let mut versions = vec!["1.8.9".to_string()];
