@@ -27,6 +27,7 @@ const settings = {
   noHitDelay: false,
   replays: true,
   nowPlaying: true,
+  schematics: true,
   customMsApp: false,
   launcherDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka",
   gameDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka\\game",

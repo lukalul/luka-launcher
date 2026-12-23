@@ -633,7 +633,7 @@ fn remove_retired(home: &Path, mods: &Path, renderer_dir: &Path, wanted: &[ModFi
 
 fn remove_leftovers(home: &Path, mods: &Path, wanted: &[ModFile]) {
     let luka_jar = fancy_regex::Regex::new(
-        r"(?i)^((cbui|envoy|hcfopt|subframe|nowplaying|motionblur|fastpacks|fullbright|bakeplus|customsky|customcolors)-ornithe-[^/\\]*|astatine-[^/\\]*)\.jar(\.enc)?$",
+        r"(?i)^((cbui|envoy|hcfopt|subframe|nowplaying|motionblur|fastpacks|fullbright|bakeplus|customsky|customcolors|schematics)-ornithe-[^/\\]*|astatine-[^/\\]*)\.jar(\.enc)?$",
     )
     .unwrap();
     let keep: HashSet<String> = wanted.iter().map(|m| m.file.to_lowercase()).collect();

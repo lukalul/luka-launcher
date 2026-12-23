@@ -168,6 +168,23 @@
             />
           </div>
         </div>
+        <div class="row">
+          <div class="label">
+            <span class="title">Schematics</span>
+            <span class="desc">Shows a saved building as see-through blocks in the world, to build it by hand (1.8.9 only). Off removes the mod at the next Play, and it stays off after updates.</span>
+          </div>
+          <div class="control">
+            <Segmented
+              label="Schematics"
+              options={[
+                { value: "false", label: "Off" },
+                { value: "true", label: "On" },
+              ]}
+              value={s.schematics ? "true" : "false"}
+              onchange={(v) => save("schematics", v, "Schematics")}
+            />
+          </div>
+        </div>
       </div>
 
       <div class="group">

@@ -14,7 +14,7 @@ pub struct Settings {
 }
 
 /// The luka mods a player can do without: setting, and how the jar is named.
-pub const OPTIONAL_MODS: [(&str, &str); 2] = [("replays", "subframe-"), ("nowPlaying", "nowplaying-")];
+pub const OPTIONAL_MODS: [(&str, &str); 3] = [("replays", "subframe-"), ("nowPlaying", "nowplaying-"), ("schematics", "schematics-")];
 
 fn file() -> PathBuf {
     util::root().join("launcher.properties")
@@ -80,7 +80,7 @@ impl Settings {
         self.values.get_or("noHitDelay", "false").trim() == "true"
     }
 
-    /// luka mods the player switched off (`replays=false`, `nowPlaying=false`), as their jars' names begin. They are kept
+    /// luka mods the player switched off (`replays=false`, `nowPlaying=false`, `schematics=false`), as their jars' names begin. They are kept
     /// in this file, not in the mods folder, so an update that brings a new jar does not bring them back.
     pub fn mods_off(&self) -> Vec<&'static str> {
         OPTIONAL_MODS.iter().filter(|(key, _)| self.values.get_or(key, "true").trim() == "false").map(|(_, jar)| *jar).collect()
@@ -295,6 +295,7 @@ pub struct SettingsView {
     pub no_hit_delay: bool,
     pub replays: bool,
     pub now_playing: bool,
+    pub schematics: bool,
     pub custom_ms_app: bool,
     pub launcher_dir: String,
     pub game_dir: String,
@@ -318,6 +319,7 @@ pub fn view() -> SettingsView {
         no_hit_delay: s.no_hit_delay(),
         replays: !s.mods_off().contains(&"subframe-"),
         now_playing: !s.mods_off().contains(&"nowplaying-"),
+        schematics: !s.mods_off().contains(&"schematics-"),
         custom_ms_app: s.ms_client_id() != DEFAULT_MS_CLIENT_ID,
         launcher_dir: util::root().display().to_string(),
         // idek keeps its options, packs and screenshots in its own folder
@@ -354,7 +356,7 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
             }
             Settings::set("onLaunch", value)
         }
-        "discordStatus" | "nvOptimize" | "noHitDelay" | "replays" | "nowPlaying" => {
+        "discordStatus" | "nvOptimize" | "noHitDelay" | "replays" | "nowPlaying" | "schematics" => {
             if value != "true" && value != "false" {
                 return Err("Expected true or false".into());
             }

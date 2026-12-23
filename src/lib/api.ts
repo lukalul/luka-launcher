@@ -31,6 +31,7 @@ export interface SettingsView {
   /** SubFrame, the replay mod, is installed */
   replays: boolean;
   nowPlaying: boolean;
+  schematics: boolean;
   customMsApp: boolean;
   launcherDir: string;
   gameDir: string;
