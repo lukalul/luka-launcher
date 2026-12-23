@@ -67,7 +67,7 @@ pub fn sign_in(id: &crate::game::Identity) -> Res<String> {
     v["token"].as_str().map(str::to_string).ok_or_else(|| "luka's server gave no session".to_string())
 }
 
-fn dashed(uuid: &str) -> String {
+pub fn dashed(uuid: &str) -> String {
     let h: String = uuid.chars().filter(|c| *c != '-').collect::<String>().to_lowercase();
     if h.len() != 32 {
         return uuid.to_string();

@@ -8,6 +8,7 @@
 
 mod accounts;
 mod axolotl;
+mod bans;
 mod dev;
 mod diagnosis;
 pub mod editor;
@@ -290,6 +291,7 @@ fn undo_remove_account(kind: String, uuid: String) -> Res<Vec<accounts::AccountV
 #[tauri::command]
 fn add_offline_account(name: String) -> Res<Vec<accounts::AccountView>> {
     accounts::add_offline(&name)?;
+    bans::note();
     accounts::list()
 }
 
@@ -312,6 +314,7 @@ async fn microsoft_sign_in(app: AppHandle, state: tauri::State<'_, AppState>) ->
             match sign_in_window(&app, &auth, &cancel) {
                 Ok(session) => {
                     accounts::add_microsoft(&session.name, &session.uuid, &session.refresh_token)?;
+                    bans::note();
                     return accounts::list();
                 }
                 Err(WindowSignIn::Failed(e)) => return Err(e),
@@ -332,6 +335,7 @@ async fn microsoft_sign_in(app: AppHandle, state: tauri::State<'_, AppState>) ->
             &cancel,
         )?;
         accounts::add_microsoft(&session.name, &session.uuid, &session.refresh_token)?;
+        bans::note();
         accounts::list()
     })
     .await
@@ -481,6 +485,7 @@ fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(Value, Ga
 }
 
 fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayResult> {
+    bans::check(util::root())?;
     if Settings::load().version_id() == idek::ID {
         return run_idek(app, st);
     }
@@ -828,6 +833,7 @@ pub fn run() {
                 }
             }
             util::log(&format!("luka launcher (next) {} started, folder {}", env!("CARGO_PKG_VERSION"), util::root().display()));
+            bans::note();
             #[cfg(target_os = "linux")]
             linux::menu_entry();
             // luka (2026-12-05): the window is made here instead of from tauri.conf.json ("create": false), so it can

@@ -40,6 +40,11 @@ your luka folder (`%LOCALAPPDATA%\Luka\luka` on Windows). Offline accounts are o
 install id once (`install-id.txt`); it is not your account and only goes along with the game's crash reports and with
 logs you choose to send.
 
+When it starts, when you add an account and when you press Play, the launcher downloads the list of banned accounts and
+installs from api.luka.wtf, as hashes, and compares it with yours on your PC. Your accounts and the install id are not
+sent for this. `bans.json` in your luka folder keeps the list and the hashes of the accounts used there. Only if one of
+them is banned, a second `bans.json` lies beside the launcher's program; it goes away when the ban is lifted.
+
 ## Send logs
 
 Nothing is sent unless you press **Send logs** (Settings, or after a crash) and then **Send**. You choose the parts
