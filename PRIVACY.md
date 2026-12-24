@@ -15,7 +15,7 @@ luka's online features, crash reports).
 | login.live.com, login.microsoftonline.com, user.auth.xboxlive.com, xsts.auth.xboxlive.com, api.minecraftservices.com | only when you sign in with Microsoft, and at Play with a Microsoft account, to get your Minecraft login |
 | sessionserver.mojang.com, textures.minecraft.net | the skin picture of the Microsoft accounts in your account list, asked for with the account's UUID; in the video editor also the skin of a player whose name you type in and press **Use** |
 | api.mojang.com | only in the video editor, for that same button: finds the player with the name you typed |
-| api.luka.wtf | whether your account has early access to idek, idek itself, and **Send logs** (see below) |
+| api.luka.wtf | whether your account has early access to idek or test versions of luka, their files, and **Send logs** (see below) |
 
 Every download is checked against the hash in luka's signed update list (or the hash its own source publishes) before
 it is used.
@@ -29,6 +29,10 @@ it is used.
   UUID and name, the launcher's version, and a proof that the account is yours (the public part of the certificate
   Mojang gives your account, a signature made with it, and your skin entry signed by Mojang). Then it downloads idek.
   Your Microsoft and Minecraft logins are never sent to luka.
+- **Test versions of luka.** At the same moments it asks whether the chosen Microsoft account may use test versions
+  ("Branch" beside Play). It sends the account's UUID and nothing else; offline accounts are never sent. Only if the
+  account has some does the launcher sign in, in the same way as for idek: to read their names, and at Play with a test
+  version to download its files.
 - **Send logs.** Only when you press it, see below.
 
 As with any web request, each service also sees your IP address and the launcher's name (`luka-launcher/1.0`).

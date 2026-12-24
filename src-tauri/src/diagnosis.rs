@@ -49,8 +49,8 @@ pub fn windows_blocked() -> Problem {
     Problem {
         title: "Windows blocked luka's Vulkan renderer".into(),
         help: "Smart App Control (or a policy set by your school or work) only lets signed files run, and the Vulkan \
-               renderer's file is not signed yet. luka switched you to the Normal renderer, so you can press Play and play \
-               as usual. To use Vulkan anyway, open Windows Security > App & browser control > Smart App Control settings \
+               renderer's file is not signed yet. The Normal renderer plays the same and is not blocked. \
+               To use Vulkan anyway, open Windows Security > App & browser control > Smart App Control settings \
                and turn it off, then pick Vulkan again. On many Windows 11 PCs Smart App Control cannot be turned back on \
                without resetting Windows. On a school or work PC only its admin can change this."
             .into(),

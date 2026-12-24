@@ -166,9 +166,14 @@ pub const GONE: &str = "GONE:";
 /// Downloads `url` to `target` through `<target>.part`: hash checked (when given), jars opened once, then moved into place.
 /// `progress` gets (bytes so far, total or 0).
 pub fn download(url: &str, target: &Path, expected: &str, algo: Algo, jar: bool, progress: &mut dyn FnMut(u64, u64)) -> Res<()> {
+    download_as(url, None, target, expected, algo, jar, progress)
+}
+
+/// `download` with a session token for luka's API.
+pub fn download_as(url: &str, token: Option<&str>, target: &Path, expected: &str, algo: Algo, jar: bool, progress: &mut dyn FnMut(u64, u64)) -> Res<()> {
     let mut last = String::new();
     for attempt in 0..ATTEMPTS {
-        match download_once(url, target, expected, algo, jar, progress) {
+        match download_once(url, token, target, expected, algo, jar, progress) {
             Ok(()) => return Ok(()),
             Err(e) if e.starts_with(GONE) => return Err(e[GONE.len()..].to_string()),
             Err(e) => last = e,
@@ -180,12 +185,16 @@ pub fn download(url: &str, target: &Path, expected: &str, algo: Algo, jar: bool,
     Err(last)
 }
 
-fn download_once(url: &str, target: &Path, expected: &str, algo: Algo, jar: bool, progress: &mut dyn FnMut(u64, u64)) -> Res<()> {
+fn download_once(url: &str, token: Option<&str>, target: &Path, expected: &str, algo: Algo, jar: bool, progress: &mut dyn FnMut(u64, u64)) -> Res<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let part = PathBuf::from(format!("{}.part", target.display()));
-    let mut r = client().get(url).send().map_err(|e| e.to_string())?;
+    let mut request = client().get(url);
+    if let Some(t) = token {
+        request = request.bearer_auth(t);
+    }
+    let mut r = request.send().map_err(|e| e.to_string())?;
     let code = r.status().as_u16();
     if code == 404 || code == 403 || code == 410 {
         return Err(format!("{GONE}HTTP {code} from {url}"));

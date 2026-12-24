@@ -526,6 +526,9 @@ fn twin(name: &str) -> String {
 
 fn fetch_mod(m: &ModFile) -> Res<()> {
     let jar = !m.file.to_lowercase().ends_with(ENCRYPTED);
+    if m.url == crate::branches::FILE_URL {
+        return crate::branches::fetch(&m.sha512, &m.target, jar);
+    }
     match util::download(&m.url, &m.target, &m.sha512, Algo::Sha512, jar, &mut |_, _| {}) {
         Ok(()) => Ok(()),
         Err(e) if m.mirror.is_empty() => Err(e),

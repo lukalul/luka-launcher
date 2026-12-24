@@ -83,6 +83,8 @@ src-tauri/src/               the launcher itself (Rust)
   settings.rs props.rs       launcher.properties (Java Properties format), Java options rules
   accounts.rs                accounts.properties (offline names, Microsoft accounts with refresh token); Undo of a removal
                              is kept in memory on this side, so a refresh token never goes to the window
+  branches.rs                test versions for chosen accounts: luka's API decides who gets the list and the files (signed in),
+                             asked again at every Play; the signed branch list replaces the public one's mods and renderers
   install.rs                 Java runtime, Minecraft + libraries, natives, assets, luka's mods/dependencies/renderer set
   game.rs                    the game's command line (1.8.9, 1.7.10, 1.21.11), start, output, exit
   diagnosis.rs               plain-words problems (ported texts), crash and Windows-block detection, GPU/CPU names
@@ -101,11 +103,11 @@ batches.
 | Java | Here | Notes |
 | --- | --- | --- |
 | `Manifests` | `manifest.rs` | same key, same envelope, older `sequence` refused, `manifest.json` cache, 24 h offline grace |
-| `Settings` | `settings.rs` | ramMb (default: half the PC's memory, 1-3 GB), renderer, mcVersion, javaArgs (same split/join/ignore rules and warning), onLaunch, msClientId/msLiveFlow, updateUrl, seenChangelog |
+| `Settings` | `settings.rs` | ramMb (default: half the PC's memory, 1-3 GB), renderer (default: Vulkan, or Normal without a Vulkan driver), mcVersion, javaArgs (same split/join/ignore rules and warning), onLaunch, msClientId/msLiveFlow, updateUrl, seenChangelog |
 | `Accounts` | `accounts.rs` | same file and keys; read fresh for every change (the game edits it); offline UUIDs match Java's |
 | `Installer` | `install.rs` | pinned Java from `javaByOs`/`java` (SHA-256), Temurin then Corretto fallback; Mojang client + libraries (SHA-1, Maven repo order); LWJGL 2 natives; asset index; mods, dependencies, renderer set (SHA-512, mirror fallback); managed-mods.txt, leftovers, twins, retired mods, defaults zip, first-run options; modern (1.21.11) install from Mojang's json + Fabric's profile |
 | `GameRunner` | `game.rs` | identical flags and order for 1.8.9/1.7.10 and the modern path (`preferIPv4Stack`, jvmargs, `-Xms/-Xmx`, `-Dluka.*`, `-Dfabric.addMods`, player options with GC swap and `IgnoreUnrecognizedVMOptions`, StackShadowPages); assets download; natives unpack; game logs scrubbed before and after |
-| `LauncherFrame.play` | `lib.rs` `run_play`/`after_game` | Vulkan driver check, 45 s Vulkan fallback, Windows Smart App Control detection, crash detection (exit code, crash-reports, hs_err), Diagnosis pop-up with Send logs |
+| `LauncherFrame.play` | `lib.rs` `run_play`/`after_game` | Vulkan driver check, 45 s Vulkan fallback (starts again with Normal), Windows Smart App Control detection, crash detection (exit code, crash-reports, hs_err), Diagnosis pop-up with Send logs |
 | `Diagnosis` | `diagnosis.rs` | all matches and texts |
 | `MicrosoftAuth` | `msauth.rs` | both flows (login.live.com with the default id, Entra device code with an own app id), Xbox error texts |
 | `LogScrub`, `LogReport` | `scrub.rs`, `report.rs` | same patterns, same parts and limits, same API call (`/v1/report/logs?installId=...&version=...&source=launcher`) |

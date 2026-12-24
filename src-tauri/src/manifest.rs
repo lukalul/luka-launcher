@@ -85,6 +85,22 @@ pub fn open(signed: &str, seen: &Path) -> Res<String> {
     Ok(body)
 }
 
+/// A branch's list (branches.rs): signed like the public one, for this branch, and not older than the last one seen.
+pub fn open_branch(signed: &str, id: &str, seen: &Path) -> Res<Value> {
+    let list = parse(&open(signed, seen)?)?;
+    if list["branch"] != id {
+        return Err("The branch's list is not for this branch".into());
+    }
+    util::write_atomic(seen, signed.as_bytes())?;
+    Ok(list)
+}
+
+/// A branch's list never stands in for the public one, although the same key signs both.
+fn parse_public(body: &str) -> Res<Value> {
+    let list = parse(body)?;
+    if list["branch"].is_null() { Ok(list) } else { Err("The update list is a branch's list".into()) }
+}
+
 pub struct Loaded {
     pub json: Value,
     pub from_cache: bool,
@@ -107,14 +123,14 @@ pub fn load() -> Res<Loaded> {
                 let saved = std::fs::read_to_string(&cached).map_err(|e| e.to_string())?;
                 let body = open(&saved, &cached)?;
                 util::log("update list: offline, using the saved copy");
-                return Ok(Loaded { json: parse(&body)?, from_cache: true });
+                return Ok(Loaded { json: parse_public(&body)?, from_cache: true });
             }
             return Err(format!("Could not reach the luka download server: {offline}"));
         }
     };
-    let body = open(&text, &cached)?;
+    let json = parse_public(&open(&text, &cached)?)?;
     util::write_atomic(&cached, text.as_bytes())?;
-    Ok(Loaded { json: parse(&body)?, from_cache: false })
+    Ok(Loaded { json, from_cache: false })
 }
 
 /// The saved copy only (signature checked), for showing versions and notes before the first fetch finishes.

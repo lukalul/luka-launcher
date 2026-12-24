@@ -33,6 +33,10 @@ export interface SettingsView {
   nowPlaying: boolean;
   schematics: boolean;
   customMsApp: boolean;
+  /** the branch the next Play uses, "" for the normal version */
+  branch: string;
+  /** the branches this account has */
+  branches: { id: string; name: string; note: string; version: string }[];
   launcherDir: string;
   gameDir: string;
 }
@@ -75,6 +79,8 @@ export interface PlayResult {
   after: string | null;
   crash: string | null;
   offerLogs: boolean;
+  /** Vulkan could not start and Normal is saved now: start once more. */
+  switched: boolean;
 }
 
 export interface Progress {
@@ -139,6 +145,7 @@ export const api = {
   newsPicture: (version: string, note: number) => call<string>("news_picture", { version, note }),
   loadManifest: () => call<ManifestView>("load_manifest"),
   refreshIdekAccess: () => call<boolean>("refresh_idek_access"),
+  refreshBranches: () => call<void>("refresh_branches"),
   chooseVersion: (id: string) => call<SettingsView>("choose_version", { id }),
   chooseRenderer: (value: string) => call<SettingsView>("choose_renderer", { value }),
   listAccounts: () => call<Account[]>("list_accounts"),

@@ -9,6 +9,7 @@
 mod accounts;
 mod axolotl;
 mod bans;
+mod branches;
 mod dev;
 mod diagnosis;
 pub mod editor;
@@ -75,6 +76,8 @@ struct PlayResult {
     after: Option<String>,
     crash: Option<String>,
     offer_logs: bool,
+    /// Vulkan could not start and Normal is saved now: the window starts the game once more.
+    switched: bool,
 }
 
 fn emit_progress(app: &AppHandle, status: &str, fraction: f64, phase: &'static str) {
@@ -168,6 +171,12 @@ fn java_args_warning(text: String) -> String {
 #[tauri::command]
 async fn refresh_idek_access() -> Res<bool> {
     tauri::async_runtime::spawn_blocking(idek::refresh_access).await.map_err(|e| e.to_string())?
+}
+
+/// Asks luka's API which branches the selected account has (the settings then list them).
+#[tauri::command]
+async fn refresh_branches() -> Res<()> {
+    tauri::async_runtime::spawn_blocking(branches::refresh).await.map_err(|e| e.to_string())?
 }
 
 /// The saved list at once (no network), so the window has versions and notes while the fresh one loads.
@@ -449,7 +458,23 @@ async fn play(app: AppHandle, state: tauri::State<'_, AppState>, server: Option<
     result
 }
 
-fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(Value, GameVersion)> {
+/// The chosen branch's list on top of the public one, and the account that has the branch.
+fn open_branch(app: &AppHandle, st: &AppState, branch: &branches::Branch, public: Value) -> Res<(Value, game::Identity)> {
+    let id = identity(&Settings::load(), &|t| emit_progress(app, t, 0.01, "preparing"))?;
+    emit_progress(app, "Signing in to luka", 0.02, "preparing");
+    let list = match lukaapi::sign_in(&id).and_then(|token| branches::list(&branch.id, &token)) {
+        Err(e) if e == branches::NO_ACCESS => {
+            branches::refused(&id.uuid, &branch.id);
+            return Err(format!("This account no longer has {}. Press Play to start the normal version.", branch.name));
+        }
+        other => other.map_err(|e| format!("{e}. To play without {}, pick Normal under Branch.", branch.name))?,
+    };
+    log_line(st, &format!("Branch {} {}", branch.id, util::s(&list["version"])), true);
+    Ok((branches::merged(public, &list), id))
+}
+
+/// The account comes along when a branch needed it signed in already.
+fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(GameVersion, Option<game::Identity>)> {
     let root = util::root();
     let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
     progress("Checking for updates", 0.005);
@@ -458,7 +483,10 @@ fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(Value, Ga
         log_line(st, "Could not reach client.luka.wtf; using the update list saved in the last day", true);
     }
     *st.manifest.lock().unwrap() = Some(loaded.json.clone());
-    let manifest = loaded.json;
+    let (manifest, id) = match branches::chosen() {
+        Some(b) => open_branch(app, st, &b, loaded.json).map(|(list, id)| (list, Some(id)))?,
+        None => (loaded.json, None),
+    };
     let settings = Settings::load();
     let v = GameVersion::of(&settings.version_id());
     if !v.primary() && !manifest["versions"][v.id].is_object() && !v.home(root).join("installed.json").is_file() {
@@ -474,14 +502,24 @@ fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(Value, Ga
         log_line(st, &format!("This PC has no Vulkan driver, using the Normal renderer. {}", why.help), true);
         let _ = app.emit("notice", Notice { problem: why, after: Some("luka started the game with the Normal renderer.".into()) });
     }
-    let renderer = Settings::load().renderer();
+    let settings = Settings::load();
+    let renderer = settings.renderer();
+    if renderer == "vulkan" && !settings.renderer_saved() {
+        // saved at the first Play, so a later change of the default moves nobody; who played on Normal until now is told
+        let played_before = install::is_installed(root, &v);
+        settings::set_from_ui("renderer", renderer)?;
+        log_line(st, "No renderer was picked yet, using Vulkan", true);
+        if played_before {
+            let _ = app.emit("vulkan-default", ());
+        }
+    }
     let p: &(dyn Fn(&str, f64) + Sync) = &progress;
     if repair || !install::is_installed(root, &v) {
         install::install(root, &v, &manifest, renderer, repair, p)?;
     } else {
         install::sync_mods(root, &v, &manifest, renderer, false, p)?;
     }
-    Ok((manifest, v))
+    Ok((v, id))
 }
 
 fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayResult> {
@@ -490,20 +528,14 @@ fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayRes
         return run_idek(app, st);
     }
     let root = util::root();
-    let (_manifest, v) = prepare_files(app, st, false)?;
+    let (v, signed_in) = prepare_files(app, st, false)?;
     let settings = Settings::load();
     // Settings changed in the other games (luka 1.7.10 / 1.8.9, idek) come along.
     settingsync::before_play(&settings.version_id());
-    accounts::ensure_one(&settings.username())?;
-    let account = accounts::selected()?.ok_or("Add an account under Accounts first")?;
-    let mut id = game::Identity { name: account.name.clone(), uuid: account.uuid.clone(), access_token: "0".into(), user_type: "legacy".into() };
-    if account.microsoft() {
-        emit_progress(app, "Signing in", 0.01, "preparing");
-        let auth = msauth::Auth::new(settings.ms_client_id(), settings.ms_live_flow());
-        let session = auth.refresh(&account.refresh, &|t| emit_progress(app, t, 0.01, "preparing"))?;
-        accounts::update_microsoft(&account.uuid, &session.name, &session.refresh_token)?;
-        id = game::Identity { name: session.name, uuid: session.uuid, access_token: session.access_token, user_type: "msa".into() };
-    }
+    let id = match signed_in {
+        Some(id) => id,
+        None => identity(&settings, &|t| emit_progress(app, t, 0.01, "preparing"))?,
+    };
     let java = install::find_usable_runtime(root).ok_or("Java is missing. Press Play again to download it.")?;
     let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
     let logf = |line: &str| log_line(st, line, true);
@@ -513,7 +545,7 @@ fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayRes
     }
     log_line(st, &format!("Command: {}", game::printable(&prepared.command, &id.access_token)), true);
     if std::env::var("LUKA_NEXT_AUTOTEST").as_deref() == Ok("dryrun") {
-        return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false });
+        return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false, switched: false });
     }
     let buffer = st.log.clone();
     let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| buffer.lock().unwrap().push(line));
@@ -541,15 +573,18 @@ fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayRes
 }
 
 /// The account to start with: a Microsoft one refreshed (its token for this start), an offline name as is.
-fn identity(app: &AppHandle, settings: &Settings) -> Res<game::Identity> {
+/// One at a time: each refresh replaces the saved login the next one needs.
+fn identity(settings: &Settings, say: &dyn Fn(&str)) -> Res<game::Identity> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     accounts::ensure_one(&settings.username())?;
     let account = accounts::selected()?.ok_or("Add an account under Accounts first")?;
     if !account.microsoft() {
         return Ok(game::Identity { name: account.name.clone(), uuid: account.uuid.clone(), access_token: "0".into(), user_type: "legacy".into() });
     }
-    emit_progress(app, "Signing in", 0.01, "preparing");
+    say("Signing in");
     let auth = msauth::Auth::new(settings.ms_client_id(), settings.ms_live_flow());
-    let session = auth.refresh(&account.refresh, &|t| emit_progress(app, t, 0.01, "preparing"))?;
+    let session = auth.refresh(&account.refresh, say)?;
     accounts::update_microsoft(&account.uuid, &session.name, &session.refresh_token)?;
     Ok(game::Identity { name: session.name, uuid: session.uuid, access_token: session.access_token, user_type: "msa".into() })
 }
@@ -560,7 +595,7 @@ fn run_idek(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     let root = util::root();
     let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
     let settings = Settings::load();
-    let id = identity(app, &settings)?;
+    let id = identity(&settings, &|t| progress(t, 0.01))?;
     progress("Signing in to luka", 0.02);
     let token = lukaapi::sign_in(&id)?;
     let p: &(dyn Fn(&str, f64) + Sync) = &progress;
@@ -576,7 +611,7 @@ fn run_idek(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     let prepared = game::Prepared { command: idek::command(root, &exe, &id), game_dir: idek::dir(root) };
     log_line(st, &format!("Command: {}", game::printable(&prepared.command, &id.access_token)), true);
     if std::env::var("LUKA_NEXT_AUTOTEST").as_deref() == Ok("dryrun") {
-        return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false });
+        return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false, switched: false });
     }
     let buffer = st.log.clone();
     let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| buffer.lock().unwrap().push(line));
@@ -594,7 +629,7 @@ fn run_idek(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
     let (code, _tail) = running.wait();
     log_line(st, &format!("idek closed (exit code {code})"), true);
     let status = if code == 0 { "Game closed".to_string() } else { format!("idek stopped (exit code {code}); its log is client.log in {}", idek::log_place()) };
-    Ok(PlayResult { status, problem: None, after: None, crash: None, offer_logs: false })
+    Ok(PlayResult { status, problem: None, after: None, crash: None, offer_logs: false, switched: false })
 }
 
 /// What the closed game means: a clean close, a known problem in plain words, a Vulkan start failure (switch to
@@ -608,19 +643,20 @@ fn after_game(st: &AppState, game_dir: &std::path::Path, code: i32, tail: &str, 
     let early = if code != 0 && !blocked { diagnosis::explain(game_dir, started, tail) } else { None };
     let quick = util::now_ms().saturating_sub(started) < 45_000;
     if code != 0 && settings.renderer() == "vulkan" && quick && !game::game_got_going(game_dir) && early.as_ref().map(|p| p.vulkan).unwrap_or_else(|| !diagnosis::crashed_elsewhere(game_dir, started)) {
-        let _ = settings::set_from_ui("renderer", "normal");
+        let switched = settings::set_from_ui("renderer", "normal").is_ok(); // not saved: a new start would fail the same way
         let why = if blocked { diagnosis::windows_blocked() } else { early.unwrap_or_else(diagnosis::vulkan_start_failed) };
         log_line(st, &format!("{}: {}", why.title, why.help), true);
         return PlayResult {
-            status: format!("{}, so luka switched to Normal. Press Play.", why.title),
-            after: if blocked { None } else { Some("luka switched you to the Normal renderer. Press Play.".into()) },
+            status: format!("{}, so luka switched to Normal", why.title),
+            after: switched.then(|| "luka starts the game again with the Normal renderer.".into()),
             problem: Some(why),
             crash: None,
             offer_logs: false,
+            switched,
         };
     }
     if blocked {
-        return PlayResult { status: "Windows blocked a game file".into(), problem: Some(diagnosis::windows_blocked()), after: None, crash: None, offer_logs: false };
+        return PlayResult { status: "Windows blocked a game file".into(), problem: Some(diagnosis::windows_blocked()), after: None, crash: None, offer_logs: false, switched: false };
     }
     let crash = diagnosis::crash_of(game_dir, code, started);
     let why = if crash.is_some() { early } else { None };
@@ -629,7 +665,7 @@ fn after_game(st: &AppState, game_dir: &std::path::Path, code: i32, tail: &str, 
     }
     if let Some(w) = &why {
         log_line(st, &format!("{}: {}", w.title, w.help), true);
-        return PlayResult { status: format!("{} - see the log", w.title), problem: why, after: None, crash, offer_logs: true };
+        return PlayResult { status: format!("{} - see the log", w.title), problem: why, after: None, crash, offer_logs: true, switched: false };
     }
     let own_args = !settings.java_args_text().is_empty();
     if code != 0 && own_args {
@@ -640,7 +676,7 @@ fn after_game(st: &AppState, game_dir: &std::path::Path, code: i32, tail: &str, 
     } else {
         format!("Exit code {code}.{}", if own_args { " If it keeps happening, clear Java arguments in Settings." } else { "" })
     };
-    PlayResult { status, problem: None, after: None, offer_logs: crash.is_some(), crash }
+    PlayResult { status, problem: None, after: None, offer_logs: crash.is_some(), crash, switched: false }
 }
 
 /// Repair: the same install, hashing every file it has a hash for.
@@ -654,7 +690,7 @@ async fn repair(app: AppHandle, state: tauri::State<'_, AppState>) -> Res<String
     let app2 = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let st = app2.state::<AppState>();
-        let r = prepare_files(&app2, &st, true).map(|(_, v)| format!("Minecraft {} and luka's files are repaired", v.id));
+        let r = prepare_files(&app2, &st, true).map(|(v, _)| format!("Minecraft {} and luka's files are repaired", v.id));
         if let Err(e) = &r {
             log_line(&st, &format!("Repair failed: {e}"), true);
         }
@@ -800,6 +836,7 @@ pub fn run() {
             load_manifest,
             news_picture,
             refresh_idek_access,
+            refresh_branches,
             choose_version,
             choose_renderer,
             list_accounts,

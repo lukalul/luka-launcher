@@ -17,7 +17,7 @@ const settings = {
   ramMb: 3072,
   ramDefaultMb: 3072,
   totalMemoryMb: 16304,
-  renderer: "normal",
+  renderer: "vulkan",
   version: "1.8.9",
   javaArgs: "",
   javaArgsWarning: "",
@@ -29,6 +29,8 @@ const settings = {
   nowPlaying: true,
   schematics: true,
   customMsApp: false,
+  branch: "",
+  branches: typeof localStorage !== "undefined" && localStorage.getItem("branches") ? [{ id: "experimental", name: "Experimental", note: "New things first, may break", version: "4.2.0-x1" }, { id: "private", name: "Private", note: "", version: "4.1.2-p3" }] : [],
   launcherDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka",
   gameDir: "C:\\Users\\Player\\AppData\\Local\\Luka\\luka\\game",
 };
@@ -97,7 +99,7 @@ function mockPlay() {
     emit("game-log", ["[12:00:01] [Render thread/INFO]: Setting user: TestPlayer", "[12:00:02] [Render thread/INFO]: LWJGL Version: 2.9.4"]);
     await wait(3000);
     emit("progress", { status: "", fraction: 0, phase: "idle" });
-    return { status: "Game closed", problem: null, after: null, crash: null, offerLogs: false };
+    return { status: "Game closed", problem: null, after: null, crash: null, offerLogs: false, switched: false };
   })();
 }
 
@@ -127,6 +129,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     cached_manifest: () => ({ ...manifest, fromCache: true }),
     load_manifest: () => manifest,
     refresh_idek_access: () => false,
+    refresh_branches: () => undefined,
     choose_version: () => {
       settings.version = a.id as string;
       return { ...settings };

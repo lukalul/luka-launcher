@@ -1,4 +1,4 @@
-//! luka's API (api.luka.wtf) for the launcher: idek's early-access check and the signed-in calls behind it. Sign-in is the
+//! luka's API (api.luka.wtf) for the launcher: idek and the branches, each with its access check and signed-in calls. Sign-in is the
 //! game's own (cbui `LukaNet`): the API hands out a one-time server id, and the launcher proves the account with
 //! Mojang's player certificate (a signature over that id made with the certificate's key) and the account's
 //! Mojang-signed textures property. The Minecraft access token goes to Mojang only, never to luka's API.
@@ -47,7 +47,7 @@ pub fn error_of(v: &Value, status: u16) -> String {
 pub fn sign_in(id: &crate::game::Identity) -> Res<String> {
     let microsoft = id.user_type == "msa";
     if !microsoft && !local() {
-        return Err("idek needs a Microsoft account".into());
+        return Err("This needs a Microsoft account".into());
     }
     let dashed = dashed(&id.uuid);
     let (s, start) = call("POST", "/v1/session/start", None, Some(&json!({ "uuid": dashed, "name": id.name })))?;

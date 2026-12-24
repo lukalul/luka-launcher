@@ -34,8 +34,14 @@ impl Settings {
         self.values.get("ramMb").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or_else(default_ram_mb)
     }
 
+    /// The saved choice; without one Vulkan, or Normal on a PC that has no Vulkan driver.
     pub fn renderer(&self) -> &'static str {
-        if self.values.get_or("renderer", "normal").trim() == "vulkan" { "vulkan" } else { "normal" }
+        renderer_for(self.values.get("renderer"), crate::diagnosis::vulkan_driver_present)
+    }
+
+    /// Whether a renderer was ever saved: by the player, by a first Play, or by the switch back to Normal.
+    pub fn renderer_saved(&self) -> bool {
+        self.values.get("renderer").is_some_and(|v| !v.trim().is_empty())
     }
 
     /// The saved version id; `GameVersion::of` maps anything unknown to 1.8.9 as the Java launcher does.
@@ -279,6 +285,15 @@ pub fn java_args_warning(text: &str) -> String {
     if parts.is_empty() { String::new() } else { format!("Ignored: {}.", parts.join("; ")) }
 }
 
+fn renderer_for(saved: Option<&str>, driver: impl Fn() -> bool) -> &'static str {
+    match saved.map(str::trim).filter(|v| !v.is_empty()) {
+        Some("vulkan") => "vulkan",
+        Some(_) => "normal",
+        None if driver() => "vulkan",
+        None => "normal",
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
@@ -297,6 +312,9 @@ pub struct SettingsView {
     pub now_playing: bool,
     pub schematics: bool,
     pub custom_ms_app: bool,
+    /// The branch the next Play uses ("" = the normal version) and the ones this account has (branches.rs).
+    pub branch: String,
+    pub branches: Vec<crate::branches::Branch>,
     pub launcher_dir: String,
     pub game_dir: String,
 }
@@ -321,6 +339,8 @@ pub fn view() -> SettingsView {
         now_playing: !s.mods_off().contains(&"nowplaying-"),
         schematics: !s.mods_off().contains(&"schematics-"),
         custom_ms_app: s.ms_client_id() != DEFAULT_MS_CLIENT_ID,
+        branch: crate::branches::chosen().map(|b| b.id).unwrap_or_default(),
+        branches: crate::branches::offered(),
         launcher_dir: util::root().display().to_string(),
         // idek keeps its options, packs and screenshots in its own folder
         game_dir: if idek { crate::idek::data_dir().display().to_string() } else { version.home(util::root()).join("game").display().to_string() },
@@ -349,6 +369,7 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
             }
             Settings::set("mcVersion", value)
         }
+        "branch" => crate::branches::choose(value),
         "javaArgs" => Settings::set("javaArgs", value.trim()),
         "onLaunch" => {
             if !["keep", "hide", "close"].contains(&value) {
@@ -370,6 +391,17 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vulkan_is_the_default_and_a_saved_choice_stays() {
+        assert_eq!(renderer_for(None, || true), "vulkan");
+        assert_eq!(renderer_for(Some(" "), || true), "vulkan");
+        assert_eq!(renderer_for(None, || false), "normal");
+        assert_eq!(renderer_for(Some("normal"), || true), "normal");
+        assert_eq!(renderer_for(Some("something"), || true), "normal");
+        // a saved Vulkan without a driver is told apart at Play, with the reason
+        assert_eq!(renderer_for(Some("vulkan"), || false), "vulkan");
+    }
 
     #[test]
     fn an_unreadable_file_is_not_overwritten() {

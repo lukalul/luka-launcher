@@ -28,12 +28,19 @@
   const renderer = $derived(app.settings?.renderer ?? "normal");
   const latest = $derived(app.manifest?.changelog[0]);
   const renderers = $derived([
-    { value: "normal", label: "Normal", hint: "OpenGL. Works on every PC." },
     {
       value: "vulkan",
       label: "Vulkan",
       hint: app.settings?.version === "1.21.11" ? "luka's VulkanMod. Faster on most cards." : "luka's own renderer. Faster on most cards, and runs shader packs.",
     },
+    { value: "normal", label: "Normal", hint: "OpenGL. Works on every PC." },
+  ]);
+
+  // test versions, only for accounts that were given one
+  const branches = $derived(app.settings?.branches ?? []);
+  const branchChoices = $derived([
+    { value: "", label: "Normal", hint: "The luka everyone has" },
+    ...branches.map((b) => ({ value: b.id, label: b.name, hint: [b.note, b.version].filter(Boolean).join(" · ") })),
   ]);
 
   let servers = $state<SavedServer[] | null>(null);
@@ -50,6 +57,14 @@
       app.settings = await api.chooseVersion(id);
     } catch (e) {
       notify({ kind: "error", title: `Could not switch to Minecraft ${id}`, detail: message(e) });
+    }
+  }
+
+  async function chooseBranch(id: string) {
+    try {
+      app.settings = await api.setSetting("branch", id);
+    } catch (e) {
+      notify({ kind: "error", title: "Could not change the branch", detail: message(e) });
     }
   }
 
@@ -122,6 +137,9 @@
     <Picker label="Minecraft" options={versions} value={app.settings?.version ?? "1.8.9"} disabled={app.busy} onchange={chooseVersion} />
     {#if !idek}
       <Picker label="Renderer" options={renderers} value={renderer} disabled={app.busy} onchange={chooseRenderer} />
+      {#if branches.length}
+        <Picker label="Branch" options={branchChoices} value={app.settings?.branch ?? ""} disabled={app.busy} onchange={chooseBranch} />
+      {/if}
     {/if}
     <p class="status" class:bad={app.manifestState === "error" && app.progress.phase === "idle"}>{status}</p>
     {#if app.showLog && app.lastCrash && app.progress.phase === "idle"}

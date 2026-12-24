@@ -203,6 +203,9 @@ pub fn build(note: &str, parts: &[String]) -> Res<(Vec<u8>, Built)> {
     kv("minecraft", version.id.into());
     kv("renderer", settings.renderer().into());
     kv("luka", luka_version());
+    if let Some(b) = crate::branches::chosen() {
+        kv("branch", format!("{} {}", b.id, b.version));
+    }
     if system {
         kv("os", format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
         kv("hardware", format!("{} / {}", crate::diagnosis::cpu_name(), crate::diagnosis::gpu_name()));

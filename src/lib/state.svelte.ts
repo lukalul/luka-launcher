@@ -74,6 +74,9 @@ class AppStore {
       // a notice usually means luka changed a setting for this Play (Vulkan -> Normal): show the real choice
       api.getSettings().then((s) => (this.settings = s));
     });
+    listen("vulkan-default", () =>
+      notify({ kind: "info", title: "luka now uses Vulkan", detail: "More FPS on most PCs. To go back, pick Normal under Renderer.", duration: 12000 }),
+    );
     if (this.info?.moved)
       notify({ kind: "success", title: "Welcome to the new luka launcher", detail: "Your accounts, settings and game files came along. Nothing else to do.", duration: 10000 });
     this.refreshManifest().then(() => this.refreshVersions());
@@ -137,9 +140,9 @@ class AppStore {
 
   // ---- accounts ----
 
-  /** idek is offered per account (accounts with early access): the version list follows the chosen account. */
+  /** idek and the branches are offered per account: the choices follow the chosen account. */
   async refreshVersions() {
-    await api.refreshIdekAccess().catch(() => false);
+    await Promise.all([api.refreshIdekAccess().catch(() => false), api.refreshBranches().catch(() => {})]);
     const m = await api.cachedManifest().catch(() => null);
     if (m && this.manifest) this.manifest = { ...this.manifest, versions: m.versions };
     this.settings = await api.getSettings().catch(() => this.settings);
@@ -215,8 +218,10 @@ class AppStore {
     this.task = "play";
     this.progress = { status: "Checking for updates", fraction: 0.005, phase: "preparing" };
     const showLog = { label: "Show log", run: () => this.openLog() };
+    let again = false;
     try {
       const r = await api.play(server);
+      again = r.switched;
       this.lastCrash = r.offerLogs;
       if (r.problem) {
         this.problem(r.problem, r.after, r.offerLogs ? "error" : "warning");
@@ -239,6 +244,7 @@ class AppStore {
       this.accounts = await api.listAccounts().catch(() => this.accounts);
       await this.refreshVersions();
     }
+    if (again) await this.play(server);
   }
 
   async repair() {
@@ -284,7 +290,7 @@ class AppStore {
         this.problem(
           {
             title: "Windows blocked luka's Vulkan renderer",
-            help: "Smart App Control (or a policy set by your school or work) only lets signed files run, and the Vulkan renderer's file is not signed yet. luka switched you to the Normal renderer, so you can press Play and play as usual.",
+            help: "Smart App Control (or a policy set by your school or work) only lets signed files run, and the Vulkan renderer's file is not signed yet. The Normal renderer plays the same and is not blocked.",
             vulkan: true,
           },
           null,
