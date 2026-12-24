@@ -213,7 +213,7 @@ const TOGGLES: [&str; 13] = [
 ];
 /// Numbers and the range the game takes them in.
 const NUMBERS: [(&str, f64, f64); 10] = [
-    ("mouseSensitivity", 0.0, 1.0), ("fov", -1.0, 1.0), ("gamma", 0.0, 1.0), ("guiScale", 0.0, 4.0), ("chatVisibility", 0.0, 2.0), ("chatOpacity", 0.0, 1.0),
+    ("mouseSensitivity", 0.0, 1.0), ("fov", -1.0, 1.0), ("gamma", 0.0, 1.0), ("guiScale", 0.0, 32.0), ("chatVisibility", 0.0, 2.0), ("chatOpacity", 0.0, 1.0),
     ("chatScale", 0.0, 1.0), ("chatWidth", 0.0, 1.0), ("chatHeightFocused", 0.0, 1.0), ("chatHeightUnfocused", 0.0, 1.0),
 ];
 
@@ -555,6 +555,13 @@ mod tests {
         let got = options("version:3955\nfov:0.5\r\nmouseSensitivity:7\nrenderDistance:32\nlang:de_de\nkey_key.attack:key.mouse.left\nkey_key.hotbar.9:10\nkey_key.hotbar.10:10\nkey_key.swapHands:key.keyboard.f\nkey_key.advancements:key.keyboard.l\nsoundCategory_master:0.4\ninvertYMouse:maybe\nbobView:false\n");
         let got: Vec<_> = got.iter().map(|(k, v)| format!("{k}={v}")).collect();
         assert_eq!(got, ["bobView=false", "fov=0.5", "key_key.attack=-100", "key_key.hotbar.9=10", "soundCategory_master=0.4"]);
+    }
+
+    #[test]
+    fn takes_the_larger_gui_scales() {
+        assert_eq!(options("guiScale:6\n").get("guiScale").map(String::as_str), Some("6"));
+        assert_eq!(options("guiScale:0\n").get("guiScale").map(String::as_str), Some("0"));
+        assert!(options("guiScale:400\n").is_empty());
     }
 
     #[test]

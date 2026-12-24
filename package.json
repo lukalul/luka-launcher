@@ -1,7 +1,7 @@
 {
   "name": "luka-launcher-next",
   "private": true,
-  "version": "4.0.3",
+  "version": "4.0.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
