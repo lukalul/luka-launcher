@@ -110,6 +110,10 @@ pub fn matches(text: &str) -> Option<Problem> {
             false,
         );
     }
+    // the driver could not finish the list of drawing commands it was given: that is its own limit, not the PC's memory
+    if t.contains("vkendcommandbuffer failed") {
+        return Some(renderer_stopped());
+    }
     // "vkCreateImage failed with VkResult -1" on an 8 GB laptop with Intel UHD graphics,
     // whose driver takes its memory from the PC's own memory
     if result_code(&t, -1) || t.contains("vk_error_out_of_host_memory") {
@@ -417,6 +421,8 @@ mod tests {
         assert!(matches("Exception in thread main java.lang.OutOfMemoryError: Java heap space").is_some());
         let host = matches("Render thread failed: vkCreateImage failed with VkResult -1").unwrap();
         assert_eq!(host.title, "This PC ran out of memory");
+        let commands = matches("Render thread failed: vkEndCommandBuffer failed with VkResult -1").unwrap();
+        assert!(commands.vulkan && commands.title != host.title);
         assert!(matches("vkCreateImage failed with VkResult -11").map_or(true, |p| p.title != host.title));
         assert!(matches("all fine").is_none());
         assert!(matches("java.util.zip.ZipException in FastPacks").is_none());
