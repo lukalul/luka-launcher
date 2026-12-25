@@ -45,6 +45,12 @@ For tests point it somewhere else:
 anyone's Discord. `tools/capture-window.ps1 -Process luka -Out x.png` saves a picture of the launcher window only
 (PrintWindow), never the desktop.
 
+## Code signing policy
+
+See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md). `.github/workflows/build.yml` builds the Windows launcher on GitHub and,
+for a version tag, has it signed at SignPath (`signing/signpath-*.xml` are the settings there). `signing/azure.ps1` signs a
+build on one's own PC with Azure Artifact Signing instead: `npx tauri build --config signing/tauri.azure.conf.json`.
+
 ## Installer, updates and the move from the Java launcher
 
 - **Installer**: Tauri's own NSIS installer (`bundle/nsis/luka launcher_<version>_x64-setup.exe`, served as

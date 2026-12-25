@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "installer": the launcher's installer inside the zip GitHub makes of it -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="luka-launcher-setup.exe" product-name="luka launcher" product-version="${version}">
+      <authenticode-sign description="luka launcher" description-url="https://client.luka.wtf" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

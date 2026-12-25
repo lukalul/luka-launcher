@@ -1,0 +1,122 @@
+# Builds the Windows launcher from this repository on GitHub's own machines. With SignPath set up (repository variable
+# SIGNPATH_ORGANIZATION_ID, secret SIGNPATH_API_TOKEN) a run for a version tag is also signed: first luka.exe, then the
+# installer that holds it. Each of the two waits for the maintainer's approval at SignPath. Nothing is published here.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 330
+    env:
+      SIGN: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "tag $env:GITHUB_REF_NAME, but the source is $version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - run: npm ci
+      - run: npm test
+      - run: npx tauri build --no-bundle
+
+      # Tauri writes the kind of installer into luka.exe while packing. That would break a signature, so it is done before.
+      - name: Mark luka.exe as part of the installer
+        shell: pwsh
+        run: ./signing/mark-installer.ps1 src-tauri/target/release/luka.exe
+
+      - name: Keep luka.exe
+        id: exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: luka-exe
+          path: src-tauri/target/release/luka.exe
+          if-no-files-found: error
+
+      - name: Sign luka.exe
+        if: env.SIGN == 'true'
+        uses: SignPath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: luka-launcher
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: program
+          github-artifact-id: ${{ steps.exe.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: src-tauri/target/release
+
+      - run: npx tauri bundle --bundles nsis
+
+      - name: Collect the installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item "src-tauri/target/release/bundle/nsis/luka launcher_${{ steps.version.outputs.version }}_x64-setup.exe" out/luka-launcher-setup.exe
+
+      - name: Keep the installer
+        id: setup
+        uses: actions/upload-artifact@v7
+        with:
+          name: luka-launcher-setup
+          path: out/luka-launcher-setup.exe
+          if-no-files-found: error
+
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: SignPath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: luka-launcher
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: out
+
+      - name: Check the signatures
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          foreach ($file in 'src-tauri/target/release/luka.exe', 'out/luka-launcher-setup.exe') {
+            $signature = Get-AuthenticodeSignature $file
+            if ($signature.Status -ne 'Valid') { throw "$file is not signed: $($signature.StatusMessage)" }
+            "$file is signed by $($signature.SignerCertificate.Subject)"
+          }
+
+      - name: Keep the signed installer
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: luka-launcher-setup-signed
+          path: out/luka-launcher-setup.exe
+          if-no-files-found: error
+
+      - name: Checksums
+        shell: pwsh
+        run: Get-FileHash src-tauri/target/release/luka.exe, out/luka-launcher-setup.exe -Algorithm SHA512 | Format-List Hash, Path
