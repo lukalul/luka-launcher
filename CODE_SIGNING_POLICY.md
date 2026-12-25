@@ -1,8 +1,6 @@
 # Code signing policy
 
-The luka launcher's releases are not code-signed yet. luka is applying for signing at the SignPath Foundation:
-free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
+The luka launcher's releases are not code-signed yet. This page will name the certificate once there is one.
 
 The Windows program (`luka.exe`) and its installer (`luka-launcher-setup.exe`, Tauri's ordinary NSIS installer) are
 built from this repository. Files to be signed are built on GitHub's own machines by
@@ -17,7 +15,7 @@ installer installs for the current Windows user only and needs no administrator 
 | Reviewers | [lukalul](https://github.com/lukalul) |
 | Approvers | [lukalul](https://github.com/lukalul) |
 
-Everybody named here has to use two-factor authentication for GitHub and SignPath.
+Everybody named here has to use two-factor authentication for GitHub once releases are signed.
 
 ## Privacy
 
