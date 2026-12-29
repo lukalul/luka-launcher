@@ -461,8 +461,14 @@ async fn play(app: AppHandle, state: tauri::State<'_, AppState>, server: Option<
 /// The chosen branch's list on top of the public one, and the account that has the branch.
 fn open_branch(app: &AppHandle, st: &AppState, branch: &branches::Branch, public: Value) -> Res<(Value, game::Identity)> {
     let id = identity(&Settings::load(), &|t| emit_progress(app, t, 0.01, "preparing"))?;
-    emit_progress(app, "Signing in to luka", 0.02, "preparing");
-    let list = match lukaapi::sign_in(&id).and_then(|token| branches::list(&branch.id, &token)) {
+    // a public branch (overlay) also answers offline accounts: no sign-in, the API serves it to everyone
+    let token = if id.user_type == "msa" || lukaapi::local() {
+        emit_progress(app, "Signing in to luka", 0.02, "preparing");
+        lukaapi::sign_in(&id)?
+    } else {
+        String::new()
+    };
+    let list = match branches::list(&branch.id, &token) {
         Err(e) if e == branches::NO_ACCESS => {
             branches::refused(&id.uuid, &branch.id);
             return Err(format!("This account no longer has {}. Press Play to start the normal version.", branch.name));

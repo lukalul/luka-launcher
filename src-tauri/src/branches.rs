@@ -40,8 +40,12 @@ fn read_access() -> Value {
 }
 
 fn remember(uuid: &str, answer: Value) {
+    remember_key(&lukaapi::dashed(uuid), answer);
+}
+
+fn remember_key(key: &str, answer: Value) {
     let mut all = read_access();
-    all[lukaapi::dashed(uuid)] = answer;
+    all[key] = answer;
     let _ = std::fs::create_dir_all(dir());
     let _ = util::write_atomic(&dir().join("access.json"), all.to_string().as_bytes());
 }
@@ -59,9 +63,20 @@ fn account() -> Option<String> {
     crate::accounts::selected().ok().flatten().filter(|a| a.microsoft() || lukaapi::local()).map(|a| a.uuid.clone())
 }
 
+/// Where this account's list is kept in access.json: its uuid for a Microsoft account, "public" for an offline one
+/// (offline accounts read the branches the API shows to everyone, no sign-in).
+fn cache_key() -> Option<String> {
+    let chosen = crate::accounts::selected().ok().flatten()?;
+    if chosen.microsoft() || lukaapi::local() {
+        Some(lukaapi::dashed(&chosen.uuid))
+    } else {
+        Some("public".into())
+    }
+}
+
 /// The branches the chosen account has, as the API last said (no network).
 pub fn offered() -> Vec<Branch> {
-    account().map(|uuid| list_of(&read_access()[lukaapi::dashed(&uuid)])).unwrap_or_default()
+    cache_key().map(|key| list_of(&read_access()[key])).unwrap_or_default()
 }
 
 /// The branch the next Play uses, or None for the normal version.
@@ -77,8 +92,21 @@ pub fn choose(id: &str) -> Res<()> {
     Settings::set("branch", id)
 }
 
-/// Asks the API whether the chosen account's branches changed, and only then signs in to read them.
+/// Asks the API whether the chosen account's branches changed, and only then signs in to read them. An offline account
+/// reads the public branches, which need no sign-in.
 pub fn refresh() -> Res<()> {
+    if account().is_none() {
+        let Some(key) = cache_key() else { return Ok(()) };
+        let (status, answer) = lukaapi::call("GET", "/v1/branches/public", None, None)?;
+        if status != 200 {
+            return Err(lukaapi::error_of(&answer, status));
+        }
+        if answer["rev"] == read_access()[&key]["rev"] {
+            return Ok(());
+        }
+        remember_key(&key, answer);
+        return Ok(());
+    }
     let Some(uuid) = account() else { return Ok(()) };
     let (status, answer) = lukaapi::call("GET", &format!("/v1/branches/access?uuid={}", lukaapi::dashed(&uuid)), None, None)?;
     if status != 200 {
@@ -106,11 +134,16 @@ pub fn refresh() -> Res<()> {
 
 /// The account lost the branch: it disappears from the choice, and the normal version is chosen.
 pub fn refused(uuid: &str, id: &str) {
-    let mut answer = read_access()[lukaapi::dashed(uuid)].clone();
-    if let Some(all) = answer["branches"].as_array_mut() {
-        all.retain(|b| b["id"] != id);
-        answer["rev"] = "".into(); // asked again at the next refresh
-        remember(uuid, answer);
+    for key in [lukaapi::dashed(uuid), "public".into()] {
+        let mut answer = read_access()[&key].clone();
+        if let Some(all) = answer["branches"].as_array_mut() {
+            let before = all.len();
+            all.retain(|b| b["id"] != id);
+            if all.len() != before {
+                answer["rev"] = "".into(); // asked again at the next refresh
+                remember_key(&key, answer);
+            }
+        }
     }
     let _ = Settings::set("branch", "");
 }
@@ -120,7 +153,9 @@ pub fn list(id: &str, token: &str) -> Res<Value> {
     if !safe_id(id) {
         return Err(NO_ACCESS.into());
     }
-    let (status, answer) = lukaapi::call("GET", &format!("/v1/branches/list?branch={id}"), Some(token), None)?;
+    // no session (a public branch, an offline account): the API answers public branches without one
+    let auth = if token.is_empty() { None } else { Some(token) };
+    let (status, answer) = lukaapi::call("GET", &format!("/v1/branches/list?branch={id}"), auth, None)?;
     if status == 403 {
         return Err(NO_ACCESS.into());
     }
@@ -150,7 +185,8 @@ pub fn merged(mut public: Value, branch: &Value) -> Value {
 pub fn fetch(sha512: &str, target: &Path, jar: bool) -> Res<()> {
     let (id, token) = SESSION.lock().unwrap().clone().ok_or("Not signed in to luka")?;
     let url = format!("{}/v1/branches/file?branch={id}&sha512={sha512}", lukaapi::base());
-    util::download_as(&url, Some(&token), target, sha512, Algo::Sha512, jar, &mut |_, _| {})
+    let auth = if token.is_empty() { None } else { Some(token.as_str()) };
+    util::download_as(&url, auth, target, sha512, Algo::Sha512, jar, &mut |_, _| {})
         .map_err(|e| format!("Could not download {} from the branch: {}", util::file_name(target), e.replace(&url, "luka's server")))
 }
 
