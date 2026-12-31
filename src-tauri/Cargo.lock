@@ -2327,7 +2327,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "luka-launcher-next"
-version = "4.0.6"
+version = "4.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2336,6 +2336,7 @@ dependencies = [
  "flate2",
  "hex",
  "md-5",
+ "pictures",
  "rayon",
  "reqwest 0.12.28",
  "rsa",
@@ -2982,6 +2983,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
+]
+
+[[package]]
+name = "pictures"
+version = "0.0.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]

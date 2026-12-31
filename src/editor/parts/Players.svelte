@@ -100,7 +100,7 @@
   </span>
 {/snippet}
 
-<p class="note">Give players another name or skin, or hide them. This only changes your video. It is encoded again when you apply.</p>
+<p class="note">Give players another name or skin, or hide them. This only changes your video. The clip is drawn again when you apply.</p>
 <label class="search"><Search size={13} /><input placeholder="Search players" bind:value={query} /></label>
 <div class="list">
   {#if !players}
@@ -125,7 +125,7 @@
           {#if x?.skin}
             <label class="row"><span>Arms</span><select value={x.slim === undefined ? "" : String(x.slim)} onchange={(e) => { const v = e.currentTarget.value; set(p.name, { slim: v ? v === "true" : undefined }); }}><option value="">Automatic</option><option value="false">Classic</option><option value="true">Slim</option></select></label>
           {/if}
-          <label class="row"><span>Hide this player</span><input type="checkbox" checked={!!x?.hide} onchange={(e) => set(p.name, { hide: e.currentTarget.checked || undefined })} /></label>
+          <label class="row"><span>Hide this player</span><input class="switch" type="checkbox" checked={!!x?.hide} onchange={(e) => set(p.name, { hide: e.currentTarget.checked || undefined })} /></label>
         </div>
       {/if}
     {:else}
@@ -140,13 +140,13 @@
 
 <style>
   .note { margin: 4px 0 6px; font-size: 11.5px; color: var(--text-3); line-height: 1.45; }
-  .search { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--bg-sunken); color: var(--text-3); }
+  .search { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg-sunken); color: var(--text-3); }
   .search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font-size: 12px; outline: none; }
   .list { max-height: 330px; margin: 6px -6px; overflow: hidden auto; }
   .list > .note { padding: 0 6px; }
-  .player { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 6px; border: 0; border-radius: 5px; background: none; color: var(--text-2); font-size: 12px; text-align: left; }
+  .player { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font-size: 12px; text-align: left; }
   .player:hover, .player.open { background: var(--surface-2); color: var(--text); }
-  .player.open { border-radius: 5px 5px 0 0; }
+  .player.open { border-radius: 6px 5px 0 0; }
   .player.far { color: var(--text-3); }
   .player b { font-weight: 500; }
   .player em { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; font-size: 11.5px; color: var(--lavender); text-align: right; }
@@ -157,19 +157,18 @@
   .face { position: relative; flex-shrink: 0; overflow: hidden; border-radius: 3px; background: var(--surface-3); }
   .face i { position: absolute; inset: 0; image-rendering: pixelated; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; font-size: 12px; color: var(--text-2); }
-  .field { height: 28px; min-width: 0; padding: 0 8px; border-radius: 5px; font-size: 12px; }
+  .field { height: 28px; min-width: 0; padding: 0 8px; border-radius: 6px; font-size: 12px; }
   .row .field { max-width: 170px; }
   .skin { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 170px; }
   .skin b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
-  select { height: 28px; min-width: 0; flex: 1; max-width: 170px; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--bg-sunken); color: var(--text); font: inherit; font-size: 12px; outline: none; }
-  select:focus-visible { border-color: var(--accent-line); }
+  select { min-width: 0; flex: 1; max-width: 170px; }
   .pair { display: flex; gap: 6px; margin: 6px 0; }
   .pair .btn { flex: 1; min-width: 0; padding: 0 8px; }
   .change .btn { height: 28px; font-size: 12px; }
   .pair .btn.use { flex: 0 0 72px; }
   .wide { width: 100%; }
   .chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; margin: 6px 0; }
-  .chips button { height: 26px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-2); color: var(--text-2); font-size: 12px; }
+  .chips button { height: 26px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-2); color: var(--text-2); font-size: 12px; }
   .chips button:hover { color: var(--text); background: var(--surface-3); }
   .chips button.off { color: var(--text-3); text-decoration: line-through; background: transparent; }
 </style>

@@ -3,6 +3,7 @@
 import { ed } from "./store.svelte";
 import type { Clip } from "./types";
 import { end, heard, loudness, ROW, speedAt, srcAt, stacked, T, write } from "./frame";
+import type { Growing } from "./growing";
 import { drawText, textKey } from "./text";
 import { Painter, type Texture } from "./gl";
 
@@ -15,6 +16,10 @@ interface Pic {
   shows: number;
   used: number;
   want: number;
+  /** a picture arrived that was not taken yet (true without requestVideoFrameCallback: then the time decides) */
+  fresh: boolean;
+  /** stops feeding a video whose file is still being written */
+  stop?: () => void;
 }
 
 interface Snd {
@@ -147,23 +152,19 @@ export class Player {
       // what comes next is opened early and waits at its first picture
       const soon = !on && ed.playing && c.start > t && c.start - t < AHEAD;
       if (!on && !soon) continue;
-      const pic = this.pic(c);
+      const pic = this.pic(c, on ? t - c.start : 0);
       if (!pic) continue;
       pic.used = now;
-      if (pic.el) this.follow(pic, c, on ? t - c.start : 0, on && ed.playing);
+      if (pic.el) {
+        // the picture that arrived is taken before the next place is asked for: a playhead that keeps moving would
+        // otherwise start the next seek every time and never show anything
+        if (on && this.take(pic)) moving = true;
+        this.follow(pic, c, on ? t - c.start : 0, on && ed.playing);
+      }
       if (on) active.push(c);
     }
     for (const [id, pic] of this.pics) if (now - pic.used > (ed.playing ? 400 : 4000)) this.dropPic(id);
 
-    // new pictures of the videos that are on screen
-    for (const c of active) {
-      const pic = this.pics.get(c.id)!;
-      if (pic.el && pic.el.readyState >= 2 && !(pic.el.seeking && pic.tex) && (pic.el.currentTime !== pic.shows || !pic.tex)) {
-        pic.tex = painter.upload(pic.tex, pic.el, pic.el.videoWidth, pic.el.videoHeight);
-        pic.shows = pic.el.currentTime;
-        moving = true;
-      }
-    }
     const stamp = `${t}|${painter.canvas.width}`;
     if (!moving && stamp === this.lastDrawn) return;
     this.lastDrawn = stamp;
@@ -177,20 +178,40 @@ export class Player {
     }
   }
 
-  private pic(c: Clip): Pic | undefined {
+  /** Puts the video's newest picture into its texture; false when it is there already. */
+  private take(pic: Pic): boolean {
+    const v = pic.el!;
+    if (v.readyState < 2 || (v.seeking && pic.tex) || (pic.tex && (!pic.fresh || v.currentTime === pic.shows))) return false;
+    pic.tex = this.painter!.upload(pic.tex, v, v.videoWidth, v.videoHeight);
+    pic.shows = v.currentTime;
+    pic.fresh = !("requestVideoFrameCallback" in v);
+    return true;
+  }
+
+  private pic(c: Clip, local: number): Pic | undefined {
     const have = this.pics.get(c.id);
-    let key = "";
+    let key = "", growing: Growing | undefined;
     if (c.kind === "text") key = textKey(ed.project, c);
     else if (c.kind === "solid") key = c.color ?? "#000000";
     else {
       const m = ed.media.get(c.media!);
       if (!m?.picture) return;
-      key = ed.readyOf(c)?.url ?? "";
+      const r = ed.readyOf(c);
+      key = r?.url ?? "";
+      if (!key && r?.growing?.has(srcAt(c, local))) {
+        growing = r.growing;
+        key = `growing ${r.id}`;
+      }
       if (!key) return;
     }
     if (have?.key === key) return have;
+    const pic: Pic = { key, shows: -1, used: performance.now(), want: -1, fresh: true };
+    if (have?.el && c.kind === "media") {
+      // the finished copy takes over from the growing one: the last picture stays until the first new one
+      pic.tex = have.tex;
+      have.tex = undefined;
+    }
     if (have) this.dropPic(c.id);
-    const pic: Pic = { key, shows: -1, used: performance.now(), want: -1 };
     if (c.kind === "text") {
       const canvas = drawText(ed.project, c);
       pic.tex = this.painter!.upload(undefined, canvas, canvas.width, canvas.height);
@@ -211,8 +232,17 @@ export class Player {
       v.preload = "auto";
       v.playsInline = true;
       v.disableRemotePlayback = true;
-      v.src = key;
-      v.onseeked = v.onloadeddata = () => (this.dirty = true);
+      if (growing) pic.stop = growing.play(v);
+      else v.src = key;
+      v.onseeked = v.onloadeddata = () => (this.dirty = pic.fresh = true);
+      if ("requestVideoFrameCallback" in v) {
+        const arrived = () => {
+          this.dirty = pic.fresh = true;
+          pic.shows = -1; // it may come a moment after the time already changed
+          if (this.pics.get(c.id) === pic) v.requestVideoFrameCallback(arrived);
+        };
+        v.requestVideoFrameCallback(arrived);
+      }
       v.onerror = () => this.pics.get(c.id) === pic && cannotPlay(v);
       pic.el = v;
     }
@@ -246,6 +276,7 @@ export class Player {
   private dropPic(id: string) {
     const pic = this.pics.get(id);
     if (!pic) return;
+    pic.stop?.();
     if (pic.el) {
       pic.el.pause();
       pic.el.removeAttribute("src");

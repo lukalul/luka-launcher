@@ -14,7 +14,10 @@
   const load = () =>
     api
       .recordings()
-      .then((r) => (all = r))
+      .then((r) => {
+        // the page asks again whenever the window comes to the front: the same answer changes nothing
+        if (!all || r.length !== all.length || r.some((x, i) => x.path !== all![i].path || x.modified !== all![i].modified || x.duration !== all![i].duration || x.picture !== all![i].picture)) all = r;
+      })
       .catch((e) => {
         all = [];
         notify({ kind: "error", title: "Could not read your recordings", detail: message(e) });
@@ -126,6 +129,10 @@
     border: 0;
     background: none;
     text-align: left;
+    /* what is out of sight is not drawn, and its picture not unpacked */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 170px;
+    overflow-clip-margin: 6px;
   }
   .picture {
     position: relative;

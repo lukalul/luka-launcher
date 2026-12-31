@@ -614,7 +614,7 @@ fn run_idek(app: &AppHandle, st: &AppState) -> Res<PlayResult> {
         other => other?,
     };
     settingsync::before_play(idek::ID);
-    let prepared = game::Prepared { command: idek::command(root, &exe, &id), game_dir: idek::dir(root) };
+    let prepared = game::Prepared { command: idek::command(root, &exe, &id), game_dir: idek::dir(root), env: vec![] };
     log_line(st, &format!("Command: {}", game::printable(&prepared.command, &id.access_token)), true);
     if std::env::var("LUKA_NEXT_AUTOTEST").as_deref() == Ok("dryrun") {
         return Ok(PlayResult { status: "Dry run: the command is in launcher.log".into(), problem: None, after: None, crash: None, offer_logs: false, switched: false });

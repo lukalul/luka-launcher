@@ -4,6 +4,7 @@
 //!
 //! The page calls one command, `editor_call(name, args)`; events go back through `emit`.
 
+mod boxes;
 pub mod media;
 pub mod people;
 pub mod queue;
@@ -80,14 +81,13 @@ pub fn call(name: &str, args: Value) -> Res<Value> {
         "open" => open(&PathBuf::from(get::<String>(&args, "path")?)),
         "prepare" => prepare(&args),
         "extras" => extras(&args),
+        "pieces" => pieces(&args),
+        "own_fps" => own_fps(&PathBuf::from(get::<String>(&args, "path")?)),
         "jobs" => Ok(json!({ "jobs": queue::list(), "paused": queue::paused() })),
         "job_stop" => { queue::stop(get(&args, "id")?); Ok(Value::Null) }
         "jobs_pause" => { queue::pause(get(&args, "on")?); Ok(Value::Null) }
         "warm" => {
-            // only where the memory for it is there
-            if crate::util::total_memory_mb() >= 12_000 {
-                queue::warm(get(&args, "mc")?);
-            }
+            warm(&get::<String>(&args, "mc")?);
             Ok(Value::Null)
         }
         "jobs_clear" => { queue::clear_finished(); Ok(Value::Null) }
@@ -132,23 +132,65 @@ fn videos_dir() -> PathBuf {
     if v.is_dir() { v.join("luka") } else { dir().join("exports") }
 }
 
+/// Starts the hidden game ahead of its first job, only where the memory for it is there.
+fn warm(mc: &str) {
+    if util::total_memory_mb() >= 12_000 {
+        queue::warm(mc.into());
+    }
+}
+
+/// Answers at once with what is known from the last time. What has to be tested (the first start, a new ffmpeg or
+/// graphics card) follows as a `hello` event.
 fn hello() -> Value {
-    let ready = media::ffmpeg().is_ok();
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let sure = media::all_known();
+    let there = media::ffmpeg_file().is_some();
+    if sure {
+        ONCE.call_once(|| {
+            std::thread::spawn(|| {
+                // not while the window opens and the hidden game starts
+                std::thread::sleep(std::time::Duration::from_secs(45));
+                if media::recheck() {
+                    emit("hello", hello_with(media::ffmpeg().is_ok(), true));
+                }
+            });
+        });
+    } else if there {
+        std::thread::spawn(|| emit("hello", hello_with(media::ffmpeg().is_ok(), true)));
+    }
+    if let Some(p) = start_with().map(PathBuf::from) {
+        // the recording the window opens with has no preview copy yet: its game can start before the page asks
+        let v = [crate::versions::V1_8_9, crate::versions::V1_7_10].into_iter().find(|v| p.starts_with(v.home(util::root())) && crate::install::is_installed(util::root(), v));
+        if let (Some(v), Ok(key)) = (v, key_of(&p)) {
+            if there && !cache().join(format!("{}.mp4", proxy_key(&key, &BTreeMap::new()))).is_file() {
+                warm(v.id);
+            }
+        }
+    }
+    hello_with(there, sure)
+}
+
+fn hello_with(ready: bool, test: bool) -> Value {
     let versions: Vec<&str> = [crate::versions::V1_8_9, crate::versions::V1_7_10].iter().filter(|v| crate::install::is_installed(util::root(), v)).map(|v| v.id).collect();
-    json!({
+    let ask = ready && test;
+    let v = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "ffmpeg": ready,
         "ffmpegWithoutH264": !ready && media::without_h264(),
-        "gpu": if ready { media::gpu() } else { "" },
-        "hevc": ready && media::has_codec("hevc"),
-        "av1": ready && media::has_codec("av1"),
+        "gpu": if ask { media::gpu() } else { "" },
+        "hevc": ask && media::has_codec("hevc"),
+        "av1": ask && media::has_codec("av1"),
         "versions": versions,
         "exports": videos_dir().display().to_string(),
         "settings": config(),
         "windows": cfg!(windows),
         "linux": cfg!(target_os = "linux"),
         "open": start_with(),
-    })
+    });
+    if ask {
+        media::writes_pieces();
+    }
+    v
 }
 
 /// A name for the cache that changes when the file does.
@@ -173,9 +215,59 @@ fn info_of(path: &Path) -> Res<(String, sfr::Info)> {
         return Ok((key, i));
     }
     let i = sfr::read(path)?;
+    let _ = std::fs::create_dir_all(cache());
+    if let Some(half) = i.pictures.get(i.pictures.len() / 2) {
+        let cover = cache().join(format!("{key}.cover.jpg"));
+        if !cover.is_file() {
+            let _ = util::write_atomic(&cover, &half.1);
+        }
+    }
     let _ = util::write_atomic(&file, &serde_json::to_vec(&i).unwrap());
     let _ = util::write_atomic(&cache().join(format!("{key}.players.json")), &serde_json::to_vec(&i.players).unwrap());
     Ok((key, i))
+}
+
+/// How many different pictures a second a recording has.
+fn own_fps(path: &Path) -> Res<Value> {
+    let (key, mut i) = info_of(path)?;
+    if i.frames == 0 {
+        i = sfr::read(path)?;
+        let _ = util::write_atomic(&cache().join(format!("{key}.info.json")), &serde_json::to_vec(&i).unwrap());
+    }
+    Ok(json!(i.frames as f64 / i.duration.max(0.001)))
+}
+
+/// The strip of a recording from the pictures it carries, so nothing has to be played through to see them; false when it
+/// carries none. The strip is marked `rough`: `extras` makes the fine one once there is a preview copy.
+fn quick_strip(path: &Path) -> Res<bool> {
+    let key = key_of(path)?;
+    let id = proxy_key(&key, &BTreeMap::new());
+    let one = lock_for(&format!("{id}.strip"));
+    let _one = one.lock().unwrap();
+    if !strip_of(&id).is_null() {
+        return Ok(true);
+    }
+    let i = sfr::read(path)?;
+    if i.pictures.is_empty() {
+        return Ok(false);
+    }
+    let mut s = json!(media::strip_from(&i.pictures, i.duration, &cache().join(format!("{id}.strip.jpg")))?);
+    s["rough"] = json!(true);
+    util::write_atomic(&cache().join(format!("{id}.strip.json")), &serde_json::to_vec(&s).unwrap())?;
+    Ok(true)
+}
+
+/// The same work for many files, a few at a time, in their order.
+fn few_at_a_time(files: Vec<PathBuf>, work: impl Fn(PathBuf) + Send + Sync) {
+    let files = Mutex::new(files.into_iter());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let Some(p) = files.lock().unwrap().next() else { break };
+                work(p);
+            });
+        }
+    });
 }
 
 /// Who is in a recording. Read again when it was opened before this list existed.
@@ -193,7 +285,8 @@ fn players_of(path: &Path) -> Res<Vec<sfr::Player>> {
 /// later as `recording` events.
 fn recordings() -> Value {
     let mut out = vec![];
-    let mut unknown = vec![];
+    let mut unknown: Vec<(u128, PathBuf)> = vec![];
+    let mut bare: Vec<(u128, PathBuf)> = vec![];
     for v in [crate::versions::V1_8_9, crate::versions::V1_7_10] {
         let folder = v.home(util::root()).join("game/subframe");
         for e in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
@@ -203,25 +296,36 @@ fn recordings() -> Value {
             }
             let Ok(key) = key_of(&path) else { continue };
             let info: Option<sfr::Info> = std::fs::read(cache().join(format!("{key}.info.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let strip = strip_of(&proxy_key(&key, &BTreeMap::new()));
+            let cover = cache().join(format!("{key}.cover.jpg"));
+            let at = util::modified_ms(&path);
             if info.is_none() {
-                unknown.push(path.clone());
+                unknown.push((at, path.clone()));
+            }
+            // a cover without a strip: it carries pictures
+            if strip.is_null() && (info.is_none() || cover.is_file()) {
+                bare.push((at, path.clone()));
             }
             out.push(json!({
                 "path": path.display().to_string(), "name": path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                 "key": key, "mc": v.id, "bytes": e.metadata().map(|m| m.len()).unwrap_or(0), "modified": util::modified_ms(&path) as u64, "info": info,
-                "strip": strip_of(&proxy_key(&key, &BTreeMap::new())),
+                "strip": strip,
+                "film": cache().join(format!("{}.mp4", proxy_key(&key, &BTreeMap::new()))).is_file(),
             }));
         }
     }
     out.sort_by_key(|r| std::cmp::Reverse(r["modified"].as_u64().unwrap_or(0)));
-    if !unknown.is_empty() {
+    if !unknown.is_empty() || !bare.is_empty() {
         static BUSY: Mutex<()> = Mutex::new(());
+        let newest = |mut l: Vec<(u128, PathBuf)>| -> Vec<PathBuf> { l.sort_by_key(|x| std::cmp::Reverse(x.0)); l.into_iter().map(|x| x.1).collect() };
+        let (unknown, bare) = (newest(unknown), newest(bare));
         std::thread::spawn(move || {
             let _one = BUSY.lock().unwrap();
-            for p in unknown {
-                let r = info_of(&p);
-                emit("recording", json!({ "path": p.display().to_string(), "info": r.as_ref().ok().map(|(_, i)| i), "error": r.as_ref().err() }));
-            }
+            let tell = |p: &Path, r: Res<(String, sfr::Info)>| emit("recording", json!({ "path": p.display().to_string(), "info": r.as_ref().ok().map(|(_, i)| i),
+                "strip": r.as_ref().ok().map(|(k, _)| strip_of(&proxy_key(k, &BTreeMap::new()))), "error": r.as_ref().err() }));
+            // lengths and kills of all first: that takes no other program
+            few_at_a_time(unknown, |p| tell(&p, info_of(&p)));
+            few_at_a_time(bare, |p| if quick_strip(&p).unwrap_or(false) { tell(&p, info_of(&p)) });
         });
     }
     json!(out)
@@ -337,7 +441,8 @@ fn strip_of(id: &str) -> Value {
     let (jpg, side) = (cache().join(format!("{id}.strip.jpg")), cache().join(format!("{id}.strip.json")));
     match std::fs::read(side).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
         Some(mut v) if jpg.is_file() => {
-            v["url"] = json!(server::url(&format!("{id}.strip"), &jpg));
+            // the fine strip replaces the rough one under the same name: another address, so no page keeps the old picture
+            v["url"] = json!(format!("{}?v={}", server::url(&format!("{id}.strip"), &jpg), util::modified_ms(&jpg)));
             v
         }
         _ => Value::Null,
@@ -358,14 +463,22 @@ fn prepare(args: &Value) -> Res<Value> {
             return Ok(json!({ "id": id, "url": server::url(&id, &out) }));
         }
         let (_, i) = info_of(&path)?;
+        let duration = i.duration;
+        if strip_of(&proxy_key(&key, &BTreeMap::new())).is_null() {
+            // its own small pictures, for the time until the preview copy is there
+            let (p, i) = (path.clone(), i.clone());
+            std::thread::spawn(move || if quick_strip(&p).unwrap_or(false) {
+                emit("recording", json!({ "path": p.display().to_string(), "info": i, "strip": strip_of(&proxy_key(&key, &BTreeMap::new())) }));
+            });
+        }
         let mut all = game_look(&look);
         all.extend(people::job_keys(&look)?);
         all.entry("gui.height".into()).or_insert("1080".into());
         let job = queue::add("preview", &util::file_name(&path), &id, &out, priority, queue::Work::Game(queue::GameWork {
             recording: path, mc: i.mc, start: 0.0, end: i.duration, speed: 1.0, width: 1280, height: 720, fps: 60, subframes: 1, shutter: 1.0, scale: 1,
-            encoder: media::game_args("h264", 24, 12, true), look: all,
+            encoder: preview_encoder(), look: all,
         }));
-        return Ok(json!({ "id": id, "job": job }));
+        return Ok(json!({ "id": id, "job": job, "grows": server::url(&format!("{id}.grows"), &queue::growing(&out)), "duration": duration }));
     }
     let info = open(&path)?;
     let p: media::Probe = serde_json::from_slice(&std::fs::read(cache().join(format!("{key}.info.json"))).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -393,6 +506,21 @@ fn prepare(args: &Value) -> Res<Value> {
     Ok(json!({ "id": id, "job": job }))
 }
 
+/// Light, with a whole picture five times a second for quick jumps, and written so it can be played meanwhile.
+fn preview_encoder() -> String {
+    media::game_args("h264", 24, 12, true) + if media::writes_pieces() { media::PIECES } else { "" }
+}
+
+/// What a preview copy that is still being written has by now: `id` from `prepare`, `from` and `scale` from the last answer.
+fn pieces(args: &Value) -> Res<Value> {
+    let id: String = get(args, "id")?;
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("Not a preview copy".into());
+    }
+    let file = queue::growing(&cache().join(format!("{id}.mp4")));
+    Ok(json!(boxes::pieces(&file, get(args, "from").unwrap_or(0), get(args, "scale").unwrap_or(0))?))
+}
+
 /// Look options of a clip in the words of SubFrame's render job, plus the HUD size of the player's own game.
 pub fn game_look(look: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut all: BTreeMap<String, String> = look.iter().filter(|(k, _)| ["look.", "hide.", "hud.", "volume.", "gui."].iter().any(|p| k.starts_with(p))).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -411,16 +539,26 @@ fn extras(args: &Value) -> Res<Value> {
     let id: String = get(args, "id")?;
     let ready = [cache().join(format!("{id}.mp4")), cache().join(format!("{id}.m4a"))].into_iter().find(|p| p.is_file());
     let copy = ready.is_some();
-    let src = ready.unwrap_or(path);
+    let src = ready.unwrap_or_else(|| path.clone());
     let _one = lock_for(&id);
     let _one = _one.lock().unwrap();
-    let p = media::probe(&src)?;
-    if p.picture && strip_of(&id).is_null() {
+    // the hidden game's copies all look the same: no need to ask ffmpeg about them
+    let film = if copy && is_recording(&path) { boxes::film(&src).ok().filter(|f| f.duration > 0.0 && !f.pieces) } else { None };
+    let p = match film {
+        Some(f) => media::Probe { duration: f.duration, width: 1280, height: 720, fps: 60.0, codec: "h264".into(), pixels: "yuv420p".into(), audio: f.audio, picture: true },
+        None => media::probe(&src)?,
+    };
+    let strip = strip_of(&id);
+    let new_strip = p.picture && (strip.is_null() || strip["rough"] == true);
+    let peaks = cache().join(format!("{id}.peaks"));
+    let layout = || util::write_atomic(&cache().join(format!("{id}.strip.json")), &serde_json::to_vec(&media::strip_layout(&p)).unwrap());
+    if new_strip && copy && p.audio && !peaks.is_file() && media::make_both(&src, &p, &cache().join(format!("{id}.strip.jpg")), &peaks).is_ok() {
+        layout()?;
+    } else if new_strip {
         let jpg = cache().join(format!("{id}.strip.jpg"));
         media::make_strip(&src, &p, copy, &jpg).or_else(|_| media::make_strip(&src, &p, false, &jpg))?;
-        util::write_atomic(&cache().join(format!("{id}.strip.json")), &serde_json::to_vec(&media::strip_layout(&p)).unwrap())?;
+        layout()?;
     }
-    let peaks = cache().join(format!("{id}.peaks"));
     if p.audio && !peaks.is_file() {
         media::make_peaks(&src, &peaks)?;
     }
@@ -665,6 +803,12 @@ fn project_dir() -> PathBuf {
     dir().join("projects")
 }
 
+/// How many clips a person sees: a picture and its own sound are one.
+fn clips_of(events: &[Value]) -> usize {
+    let linked: std::collections::HashSet<&str> = events.iter().filter_map(|e| e["link"].as_str()).collect();
+    linked.len() + events.iter().filter(|e| !e["link"].is_string()).count()
+}
+
 /// Only plain names in the projects folder, whatever the page asks for.
 fn project_file(name: &str) -> Res<PathBuf> {
     let clean: String = name.trim().trim_end_matches(".luka").chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).take(80).collect();
@@ -681,7 +825,7 @@ fn projects() -> Value {
         let v: Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
         let length = v["events"].as_array()?.iter().map(|e| e["start"].as_f64().unwrap_or(0.0) + e["dur"].as_f64().unwrap_or(0.0)).fold(0.0, f64::max);
         let t = util::modified_ms(&p);
-        Some((t, json!({ "file": p.file_stem()?.to_string_lossy(), "modified": t as u64, "seconds": length, "clips": v["events"].as_array()?.len(), "width": v["width"], "height": v["height"], "cover": v["cover"] })))
+        Some((t, json!({ "file": p.file_stem()?.to_string_lossy(), "modified": t as u64, "seconds": length, "clips": clips_of(v["events"].as_array()?), "width": v["width"], "height": v["height"], "cover": v["cover"] })))
     }).collect();
     all.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
     json!(all.into_iter().map(|(_, v)| v).collect::<Vec<_>>())
@@ -742,7 +886,7 @@ fn cache_clear() -> Res<Value> {
     let mut freed = 0;
     for e in std::fs::read_dir(cache()).map_err(|e| e.to_string())?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if [".mp4", ".m4a", ".strip.jpg", ".strip.json", ".peaks", ".wav"].iter().any(|x| n.ends_with(x)) {
+        if [".mp4", ".m4a", ".strip.jpg", ".strip.json", ".info.json", ".peaks", ".wav"].iter().any(|x| n.ends_with(x)) {
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
             if std::fs::remove_file(e.path()).is_ok() {
                 freed += size;
@@ -755,6 +899,18 @@ fn cache_clear() -> Res<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LUKA_SFR=<recording with pictures> LUKA_OUT=<folder>: the strip and the cover without playing the recording.
+    #[test]
+    fn pictures_of_a_real_recording() {
+        let (Ok(file), Ok(out)) = (std::env::var("LUKA_SFR"), std::env::var("LUKA_OUT")) else { return };
+        let t = std::time::Instant::now();
+        let i = sfr::read(Path::new(&file)).unwrap();
+        let read = t.elapsed();
+        assert!(!i.pictures.is_empty());
+        let s = media::strip_from(&i.pictures, i.duration, &Path::new(&out).join("strip.jpg")).unwrap();
+        println!("{} pictures, {:.1} s, {s:?}, read {read:?}, strip {:?}", i.pictures.len(), i.duration, t.elapsed() - read);
+    }
 
     #[test]
     fn hears_a_steady_beat() {

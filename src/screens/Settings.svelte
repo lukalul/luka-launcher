@@ -115,6 +115,24 @@
 
         <div class="row">
           <div class="label">
+            <span class="title">Frame decoupling</span>
+            <span class="desc">Draws frames without waiting for your screen, so the game runs at a higher FPS. The FPS number then also counts frames that never reach the screen. Off shows every frame. 1.8.9 and 1.7.10, from the next time you press Play.</span>
+          </div>
+          <div class="control">
+            <Segmented
+              label="Frame decoupling"
+              options={[
+                { value: "false", label: "Off" },
+                { value: "true", label: "On" },
+              ]}
+              value={s.frameDecoupling ? "true" : "false"}
+              onchange={(v) => save("frameDecoupling", v, "Frame decoupling")}
+            />
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="label">
             <span class="title">No hit delay</span>
             <span class="desc">1.8.9 only. Removes the short delay after a hit that misses. Some servers turn it on for everyone; others may see it as unfair. Takes effect the next time you press Play.</span>
           </div>

@@ -17,6 +17,8 @@ const REC_FRAME: u8 = 3;
 const REC_PACKET: u8 = 1;
 const REC_TICK: u8 = 2;
 const REC_TICK_START: u8 = 5;
+/// a small JPEG of the view, once a second (recordings since 2026-12-30)
+const REC_PICTURE: u8 = 10;
 const JOIN: i32 = 0x01;
 const STATUS: i32 = 0x1a;
 const HURT: u8 = 2;
@@ -39,6 +41,9 @@ pub struct Info {
     pub mc: String,
     pub player: String,
     pub duration: f64,
+    /// pictures the game drew that the recording kept; 0 in info files from before this was written down
+    #[serde(default)]
+    pub frames: usize,
     pub kills: Vec<Kill>,
     /// kept in a file of its own (`players_of`), so info files written before there was a list stay good
     #[serde(skip)]
@@ -46,6 +51,9 @@ pub struct Info {
     /// kept in a file of its own too (`hits`)
     #[serde(skip)]
     pub hits: Vec<Hit>,
+    /// seconds and JPEG; the timeline shows them until the preview copy is there
+    #[serde(skip)]
+    pub pictures: Vec<(f64, Vec<u8>)>,
 }
 
 /// A moment something the player hit turned red, `s` = how much it counts (a kill counts three times).
@@ -129,6 +137,7 @@ pub fn read(path: &Path) -> Result<Info, String> {
     let mut kills: Vec<(i64, String)> = vec![];
     let mut hits = Hits::new(mc == "1.7.10");
     let mut tick_at = 0;
+    let mut pictures: Vec<(i64, Vec<u8>)> = vec![];
     let mut rec = Vec::new();
     while let Ok(len) = i.i32() {
         if len <= 0 || len > (64 << 20) {
@@ -145,6 +154,7 @@ pub fn read(path: &Path) -> Result<Info, String> {
                 last = t;
                 hits.frames.push(t);
             }
+            REC_PICTURE if rec.len() > 9 && rec.len() < (1 << 18) => pictures.push((i64::from_be_bytes(rec[1..9].try_into().unwrap()), rec[9..].to_vec())),
             REC_TICK if rec.len() > SWINGING => hits.tick(&rec, if tick_at > 0 { tick_at } else { last }),
             REC_TICK_START if rec.len() >= 13 => tick_at = i64::from_be_bytes(rec[5..13].try_into().unwrap()),
             REC_PACKET if rec.len() > 21 => {
@@ -166,7 +176,9 @@ pub fn read(path: &Path) -> Result<Info, String> {
     let start = first.ok_or("This recording has no pictures in it")?;
     let kills: Vec<Kill> = kills.into_iter().filter(|(t, _)| *t >= start).map(|(t, victim)| Kill { t: (t - start) as f64 / 1e9, victim }).collect();
     Ok(Info {
+        frames: hits.frames.len(),
         hits: hits.list(start, &kills),
+        pictures: pictures.into_iter().map(|(t, jpeg)| ((t - start) as f64 / 1e9, jpeg)).collect(),
         mc: mc.into(),
         players: people.list(&player),
         player,

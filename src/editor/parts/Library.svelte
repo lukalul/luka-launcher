@@ -8,6 +8,7 @@
   import Music from "@lucide/svelte/icons/music";
   import Picture from "@lucide/svelte/icons/image";
   import Plus from "@lucide/svelte/icons/plus";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Search from "@lucide/svelte/icons/search";
   import { ed, type Recording, type Strip } from "../lib/store.svelte";
   import { pick } from "../lib/bridge";
@@ -17,22 +18,23 @@
   import Montage from "./Montage.svelte";
 
   const tabs = [
-    { id: "media", label: "Media", icon: Film },
+    { id: "media", label: "Clips", icon: Film },
     { id: "text", label: "Text", icon: Type },
     { id: "effects", label: "Effects", icon: Sparkles },
-    { id: "transitions", label: "Cuts", icon: Blend },
+    { id: "transitions", label: "Transitions", icon: Blend },
     { id: "montage", label: "Montage", icon: Swords },
   ] as const;
 
   let query = $state("");
   let onlyKills = $state(false);
+  let more = $state(false);
   const recordings = $derived(ed.recordings.filter((r) => (!query || r.name.toLowerCase().includes(query.toLowerCase())) && (!onlyKills || (r.info?.kills.length ?? 0) > 0)));
   const files = $derived(ed.project.media.filter((m) => m.kind !== "replay"));
 
   function when(ms: number): string {
     const d = new Date(ms), now = new Date();
     const day = d.toDateString() === now.toDateString() ? "Today" : d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
-    return `${day} ${d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+    return `${day} ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
   }
 
   /** A small movie while the mouse moves over a card. */
@@ -70,6 +72,8 @@
     { name: "Lavender", clip: { text: { ...TEXT, text: "luka", size: 0.18, color: "#c9a6ff", stroke: 0.05, strokeColor: "#24123f" }, animIn: "blur", animOut: "blur" } },
     { name: "Corner name", clip: { x: -0.33, y: 0.4, text: { ...TEXT, text: "Player name", size: 0.055, stroke: 0.06 }, animIn: "left", animOut: "left" } },
   ];
+  /** the effects shown before "More" */
+  const EASY = ["punch", "shake", "flash", "drift"];
   const job = (r: Recording) => ed.jobs.find((j) => j.key.startsWith(r.key) && (j.state === "running" || j.state === "waiting"));
 </script>
 
@@ -80,10 +84,12 @@
   </button>
 {/snippet}
 
+{#snippet rest()}<button class="more" aria-expanded={more} onclick={() => (more = !more)}><ChevronDown size={13} />{more ? "Less" : "More"}</button>{/snippet}
+
 <aside class="library">
   <nav>
     {#each tabs as t (t.id)}
-      <button class:on={ed.tab === t.id} onclick={() => (ed.tab = t.id)}><t.icon size={17} strokeWidth={1.75} /><span>{t.label}</span></button>
+      <button class:on={ed.tab === t.id} onclick={() => { ed.tab = t.id; more = false; }}><t.icon size={17} strokeWidth={1.75} /><span>{t.label}</span></button>
     {/each}
   </nav>
   <div class="body">
@@ -92,7 +98,7 @@
         <label class="search"><Search size={13} /><input placeholder="Search recordings" bind:value={query} /></label>
         <button class="btn icon" class:lit={onlyKills} title="Only recordings with kills" onclick={() => (onlyKills = !onlyKills)}><Swords size={14} /></button>
       </div>
-      <button class="btn import" onclick={bring}><Plus size={14} /> Add videos, music or pictures</button>
+      <button class="btn import" title="Videos, music and pictures from this PC" onclick={bring}><Plus size={14} /> Add files</button>
       {#if files.length}
         <h4>In this project</h4>
         {#each files as m (m.id)}{@render fileCard(m)}{/each}
@@ -101,23 +107,24 @@
       <div class="grid">
         {#each recordings as r (r.path)}
           {@const j = job(r)}
-          <button class="rec" ondblclick={() => ed.place([r.path])} onpointerdown={(e) => grab(e, { label: r.name, paths: [r.path] })}
+          <button class="rec" onclick={(e) => { if ((e.target as HTMLElement).closest(".add")) void ed.place([r.path]); }} ondblclick={(e) => { if (!(e.target as HTMLElement).closest(".add")) void ed.place([r.path]); }} onpointerdown={(e) => grab(e, { label: r.name, paths: [r.path] })}
             onpointermove={(e) => { const b = e.currentTarget.getBoundingClientRect(); skim = { path: r.path, at: (e.clientX - b.left) / b.width }; }} onpointerleave={() => (skim = null)}
-            title={`${r.name}\nDouble-click to add it, or drag it to the timeline`}>
+            title={`${r.name}${r.mc ? `, Minecraft ${r.mc}` : ""}\nClick Add, or drag it to the timeline`}>
             <span class="pic" style={cover(r.strip, skim?.path === r.path ? skim.at : undefined)}>
               {#if !r.strip}<Film size={18} />{/if}
               {#if r.info?.kills.length}<em class="kills"><Swords size={10} /> {r.info.kills.length}</em>{/if}
               <em class="len">{r.info ? clock(r.info.duration) : r.error ? "?" : "…"}</em>
+              <em class="add"><Plus size={12} /> Add</em>
               {#if j}<i class="progress" style:width={`${j.progress * 100}%`}></i>{/if}
             </span>
-            <span class="date">{when(r.modified)}<small>{r.mc}</small></span>
+            <span class="date">{when(r.modified)}</span>
           </button>
         {:else}
           <p class="none">{ed.recordings.length ? "Nothing matches." : "No recordings yet. Press your record key in game, or turn on Instant Replay, and they show up here."}</p>
         {/each}
       </div>
     {:else if ed.tab === "text"}
-      <p class="tip">Click to add at the playhead, or drag onto a track.</p>
+      <p class="tip">Click one to add it at the white line.</p>
       <div class="grid">
         {#each texts as t (t.name)}
           <button class="textcard" onclick={() => ed.addText(structuredClone(t.clip))} onpointerdown={(e) => grab(e, { label: t.name, text: t.clip })}>
@@ -127,24 +134,26 @@
         {/each}
       </div>
     {:else if ed.tab === "effects"}
-      <p class="tip">Click to put it on the selected clip, or drag it onto one.</p>
-      <h4>Color</h4>
+      <p class="tip">Select a clip and click one, or drag it onto a clip.</p>
+      <h4>Colors</h4>
       <div class="grid three">
-        {#each LOOKS as l (l.name)}
+        {#each LOOKS.slice(0, more ? 99 : 6) as l (l.name)}
           <button class="look" onclick={() => ed.addFx("color", l.p)}><span style:filter={`brightness(${1 + l.p.bright}) contrast(${l.p.contrast}) saturate(${l.p.sat}) sepia(${Math.max(0, l.p.warm) * 0.5}) hue-rotate(${l.p.warm < 0 ? 12 : 0}deg)`}></span><small>{l.name}</small></button>
         {/each}
       </div>
       <h4>Effects</h4>
-      {#each FX as f (f.type)}
+      {#each FX.filter((f) => more || EASY.includes(f.type)) as f (f.type)}
         <button class="fx" onclick={() => ed.addFx(f.type, {}, f.hits && ed.focus?.media && ed.media.get(ed.focus.media)?.kills.length ? "kills" : undefined)} onpointerdown={(e) => grab(e, { label: f.name, fx: f.type })}><b>{f.name}</b><i>{f.hint}</i></button>
       {/each}
+      {@render rest()}
     {:else if ed.tab === "transitions"}
-      <p class="tip">Drag one clip over the next for a crossfade. Pick another style here: it leads into the selected clip.</p>
+      <p class="tip">Drag a clip over the end of the one before it. Then pick here how one becomes the other.</p>
       <div class="grid three">
-        {#each TRANSITIONS as t (t.id)}
+        {#each TRANSITIONS.slice(0, more ? 99 : 9) as t (t.id)}
           <button class="trans" class:on={ed.focus?.trans === t.id && (ed.overlaps.get(ed.focus.id)?.before ?? 0) > 0} onclick={() => ed.setTransition(t.id)} onpointerdown={(e) => grab(e, { label: t.name, trans: t.id })}><span class={`demo ${t.id}`}><i></i><u></u></span><small>{t.name}</small></button>
         {/each}
       </div>
+      {@render rest()}
     {:else}
       <Montage />
     {/if}
@@ -153,29 +162,33 @@
 
 <style>
   .library { display: flex; min-height: 0; height: 100%; background: var(--surface-1); border-right: 1px solid var(--border); }
-  nav { width: 62px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 8px 5px; background: var(--bg-sunken); border-right: 1px solid var(--border); }
+  nav { width: 66px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 8px 5px; border-right: 1px solid var(--border); }
   nav button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 0 7px; border: 0; border-radius: 8px; background: none; color: var(--text-3); font-size: 10.5px; font-weight: 500; transition: color var(--fast) var(--ease), background var(--fast) var(--ease); }
   nav button:hover { color: var(--text); }
   nav button.on { color: var(--text); background: var(--surface-3); }
   nav button.on :global(svg) { color: var(--lavender); }
   .body { flex: 1; min-width: 0; padding: 12px; overflow: hidden auto; }
   .bar { display: flex; gap: 6px; }
-  .search { flex: 1; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-sunken); color: var(--text-3); }
+  .search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-sunken); color: var(--text-3); }
   .search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); outline: none; }
-  .btn.lit { color: #ff8a9a; border-color: rgba(255, 93, 115, 0.5); }
+  .btn.lit { color: var(--text); border-color: var(--accent-line); background: var(--accent-soft); }
   .import { width: 100%; margin-top: 8px; }
-  h4 { margin: 16px 0 8px; font-size: 11px; font-weight: 600; color: var(--text-3); }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .grid.three { grid-template-columns: repeat(3, 1fr); }
+  h4 { margin: 16px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .rec, .file, .textcard, .fx, .trans, .look { border: 0; background: none; padding: 0; text-align: left; }
-  .pic { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; border-radius: 6px; background-color: var(--surface-3); color: var(--text-3); overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
+  /* cards out of sight are not drawn, and their pictures not unpacked */
+  .rec { content-visibility: auto; contain-intrinsic-size: auto 104px; overflow-clip-margin: 4px; }
+  .pic { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; border-radius: 8px; background-color: var(--surface-3); color: var(--text-3); overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
   .rec:hover .pic { box-shadow: 0 0 0 1.5px var(--accent); }
-  em { position: absolute; bottom: 4px; padding: 1px 5px; border-radius: 4px; background: rgba(8, 6, 11, 0.8); font-style: normal; font-size: 10.5px; color: #fff; font-variant-numeric: tabular-nums; }
+  em { position: absolute; bottom: 4px; padding: 1px 5px; border-radius: 4px; background: rgba(8, 8, 10, 0.78); font-style: normal; font-size: 10.5px; color: #fff; font-variant-numeric: tabular-nums; }
   .len { right: 4px; }
-  .kills { left: 4px; display: inline-flex; align-items: center; gap: 3px; color: #ff9aa8; }
+  .kills { left: 4px; display: inline-flex; align-items: center; gap: 3px; color: var(--danger); }
+  .add { top: 5px; right: 5px; bottom: auto; display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px 0 5px; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-weight: 600; opacity: 0; }
+  .rec:hover .add, .rec:focus-visible .add { opacity: 1; }
+  .add:hover { background: var(--accent-hover); }
   .progress { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); }
-  .date { display: flex; justify-content: space-between; margin-top: 4px; font-size: 11px; color: var(--text-2); }
-  .date small { color: var(--text-3); }
+  .date { display: block; margin-top: 4px; font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .none { grid-column: 1/-1; color: var(--text-3); font-size: 12px; }
   .file { display: flex; align-items: center; gap: 9px; width: 100%; padding: 4px; border-radius: 6px; }
   .file:hover { background: var(--surface-3); }
@@ -184,7 +197,7 @@
   .what b { font-weight: 500; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .what i { font-style: normal; font-size: 11px; color: var(--text-3); }
   .tip { margin-bottom: 10px; font-size: 12px; color: var(--text-3); }
-  .textcard span { display: grid; place-items: center; height: 58px; border-radius: 6px; background: #1a1622; font-size: 17px; overflow: hidden; }
+  .textcard span { display: grid; place-items: center; height: 58px; border-radius: 8px; background: var(--surface-2); font-size: 17px; overflow: hidden; }
   .textcard span.boxed { font-size: 13px; }
   .textcard span.edged { text-shadow: 0 0 2px #000, 0 1px 2px #000, 0 0 3px #000; }
   .textcard:hover span, .trans:hover .demo, .look:hover span, .trans.on .demo { box-shadow: 0 0 0 1.5px var(--accent); }

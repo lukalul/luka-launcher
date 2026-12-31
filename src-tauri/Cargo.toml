@@ -1,6 +1,6 @@
 [package]
 name = "luka-launcher-next"
-version = "4.0.6"
+version = "4.1.1"
 description = "luka launcher (Tauri)"
 edition = "2021"
 publish = false
@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+pictures = { path = "pictures" }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
@@ -46,3 +47,7 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# the exporter draws every pixel itself
+[profile.release.package.pictures]
+opt-level = 3

@@ -154,6 +154,8 @@ pub fn build(note: &str, parts: &[String]) -> Res<(Vec<u8>, Built)> {
     let mut z = Zip { w: zip::ZipWriter::new(std::io::Cursor::new(Vec::new())), files: vec![] };
     if has("game_log") {
         z.text("game/latest.log", &game.join("logs/latest.log"), true)?;
+        // what every frozen frame was waiting for (cbui's StallLog)
+        z.text("game/luka-stalls.log", &game.join("logs/luka-stalls.log"), true)?;
         for f in newest(&game.join("logs"), |n| n.ends_with(".log.gz"), 2, 0) {
             z.gz(&format!("game/{}", util::file_name(&f)), &f)?;
         }
@@ -202,6 +204,7 @@ pub fn build(note: &str, parts: &[String]) -> Res<(Vec<u8>, Built)> {
     kv("launcher", format!("next-{}", env!("CARGO_PKG_VERSION")));
     kv("minecraft", version.id.into());
     kv("renderer", settings.renderer().into());
+    kv("frameDecoupling", settings.frame_decoupling().to_string());
     kv("luka", luka_version());
     if let Some(b) = crate::branches::chosen() {
         kv("branch", format!("{} {}", b.id, b.version));

@@ -1,11 +1,13 @@
 // Everything the editor's window knows. The project is replaced as a whole on every change, so undo is a list of
 // earlier projects; drags change a copy (`live`) and only become a step when the mouse lets go.
 import { call, listen, message } from "./bridge";
-import { clamp, crop, end, lengthOf, overlaps, played, srcEnd, whenOf } from "./frame";
+import { clamp, crop, end, lengthOf, overlaps, played, srcEnd, stacked, whenOf } from "./frame";
+import { addPoint, removePoint } from "./keys";
 import { complete, newClip, newId, newProject, newTrack, TEXT, type Cast, type Clip, type Fx, type Media, type Project, type Track } from "./types";
 import { defaults, fxType } from "./fx";
 import { gameLook, tidy } from "./people";
 import { syncHits, type Hit } from "./sync";
+import { Growing } from "./growing";
 
 export interface Job {
   id: number;
@@ -27,6 +29,8 @@ export interface Recording {
   modified: number;
   info: { duration: number; player: string; kills: { t: number; victim: string }[] } | null;
   strip: Strip | null;
+  /** there is a preview copy of it */
+  film?: boolean;
   error?: string;
 }
 
@@ -48,6 +52,8 @@ export interface Ready {
   strip?: Strip | null;
   peaks?: Uint8Array;
   beats?: number[];
+  /** the preview copy while it is being written: what is there of it can be played */
+  growing?: Growing;
 }
 
 export interface Hello {
@@ -114,6 +120,8 @@ class Store {
   noVideo = $state(false);
   toast = $state.raw<{ text: string; bad: boolean; id: number } | null>(null);
   snap = $state(true);
+  /** the camera point picked on the timeline or in the list: Delete removes it instead of the clip */
+  point = $state.raw<{ id: string; t: number } | null>(null);
   ripple = $state(false);
   /** counts up when the timeline should show everything */
   fit = $state(0);
@@ -145,14 +153,22 @@ class Store {
   async start() {
     listen<{ jobs: Job[]; paused: boolean }>("jobs", (v) => { this.jobs = v.jobs; this.paused = v.paused; });
     listen<Job>("job-end", (j) => void this.jobEnded(j));
-    listen<{ path: string; info: Recording["info"]; error?: string }>("recording", (v) => {
-      this.recordings = this.recordings.map((r) => (r.path === v.path ? { ...r, info: v.info, error: v.error ?? undefined } : r));
+    listen<{ path: string; info: Recording["info"]; strip?: Strip | null; error?: string }>("recording", (v) => {
+      this.recordings = this.recordings.map((r) => (r.path === v.path ? { ...r, info: v.info, strip: r.strip ?? v.strip ?? null, error: v.error ?? undefined } : r));
+      if (!v.strip) return;
+      for (const m of this.project.media) if (m.path === v.path) for (const [key, r] of Object.entries(this.ready)) if (key.startsWith(m.id) && !r.strip) this.put(key, { strip: v.strip });
     });
+    listen<Hello>("hello", (v) => (this.hello = v));
     listen<ExportState>("export", (v) => (this.exporting = v));
     this.hello = await call<Hello>("hello");
     if (this.hello.linux && !playsVideo()) this.noVideo = true;
-    void this.loadRecordings();
+    const read = this.loadRecordings();
     if (this.hello.open) await this.fromRecording(this.hello.open);
+    else {
+      // most likely the next one to be edited: the game that draws it is ready by the time it is on the timeline
+      await read;
+      this.warm();
+    }
   }
 
   /** The project named after this recording, or a new one with it on the timeline (Replays > Edit in the launcher). */
@@ -218,8 +234,13 @@ class Store {
     this.playing = false;
     this.screen = "edit";
     this.prepareUsed();
-    // the game that encodes takes a while to start: do that now, while nothing waits for it
-    const next = this.recordings.find((r) => !r.strip);
+    this.warm();
+  }
+
+  /** The game that encodes takes a while to start: done while nothing waits for it. `used` = the project's own recordings count, whether they have a preview copy or not. */
+  warm(used = false) {
+    const own = new Set(this.project.media.map((m) => m.path));
+    const next = this.recordings.find((r) => (used ? own.has(r.path) : !r.film));
     if (next && this.hello?.versions.includes(next.mc)) void call("warm", { mc: next.mc }).catch(() => {});
   }
 
@@ -316,8 +337,12 @@ class Store {
     if (now?.url || (this.asked.has(key + used) && !now?.error)) return;
     this.asked.add(key + used);
     try {
-      const r = await call<{ id: string; url?: string; job?: number }>("prepare", { path: m.path, look: look ?? {}, used });
-      this.put(key, { ...r, error: undefined });
+      const { grows, duration, ...r } = await call<{ id: string; url?: string; job?: number; grows?: string; duration?: number }>("prepare", { path: m.path, look: look ?? {}, used });
+      // the pictures in the recording itself, until there is a preview copy to take finer ones from
+      const rough = this.ready[key]?.strip ?? this.recordings.find((x) => x.path === m.path)?.strip ?? undefined;
+      if (r.url) this.ready[key]?.growing?.end();
+      const growing = grows ? (this.ready[key]?.growing ?? new Growing(r.id, grows, duration ?? m.duration)) : undefined;
+      this.put(key, { ...r, strip: rough, error: undefined, growing });
       if (r.url) await this.extras(key, m.path, r.id);
     } catch (e) {
       this.put(key, { error: message(e) });
@@ -338,7 +363,10 @@ class Store {
         const look = key.slice(m.id.length);
         this.asked.delete(key + true);
         await this.prepare(m, look ? Object.fromEntries(JSON.parse(look)) : undefined, true);
-      } else this.put(key, { error: j.state === "stopped" ? "Stopped" : j.message, job: undefined });
+      } else {
+        r.growing?.end();
+        this.put(key, { growing: undefined, error: j.state === "stopped" ? "Stopped" : j.message, job: undefined });
+      }
     }
     if (j.kind === "preview" && j.state === "done") void this.loadRecordings();
   }
@@ -419,12 +447,14 @@ class Store {
     const c = newClip("", { kind: "text", start: at, dur: 3, text: { ...TEXT }, animIn: "pop", animOut: "fade", ...over });
     this.edit((p) => {
       const free = p.tracks.filter((t) => t.kind === "video").find((t) => !p.events.some((e) => e.track === t.id && (e.kind === "media" || (e.start < at + c.dur && end(e) > at))));
-      const t = p.tracks.find((x) => x.id === over.track) ?? free ?? newTrack("video", "Text");
+      const t = p.tracks.find((x) => x.id === over.track) ?? free ?? newTrack("video", "Text", 50);
       if (!p.tracks.includes(t)) p.tracks.unshift(t);
       c.track = t.id;
       p.events.push(c);
     });
     this.selected = [c.id];
+    // past the moment it takes to appear, so that it can be seen at once
+    if (!this.playing && at === this.time) this.seek(at + c.animLen);
   }
 
   addTrack(kind: "video" | "audio") {
@@ -453,6 +483,7 @@ class Store {
   }
 
   select(id: string, add = false) {
+    this.point = null;
     const all = this.withLinked([id]);
     if (add) this.selected = all.every((x) => this.selected.includes(x)) ? this.selected.filter((x) => !all.includes(x)) : [...new Set([...this.selected, ...all])];
     else this.selected = all;
@@ -491,7 +522,31 @@ class Store {
     if (pick.length) this.selected = right;
   }
 
+  /** The selected clip whose picture is under the playhead, and where in it. */
+  get camera(): { clip: Clip; t: number } | null {
+    const c = this.chosen.find((x) => this.trackOf(x)?.kind === "video" && this.time >= x.start - 0.001 && this.time <= end(x) + 0.001);
+    return c ? { clip: c, t: Math.min(c.dur, Math.max(0, this.time - c.start)) } : null;
+  }
+
+  /** Keeps how the picture looks now as a camera point, on the selected clip or the one under the playhead. */
+  addPoint() {
+    if (!this.camera) {
+      const under = this.project.events.filter((x) => this.trackOf(x)?.kind === "video" && this.time >= x.start && this.time <= end(x));
+      if (!under.length) return this.say("Move the white line onto a clip first");
+      this.select(stacked(this.project).filter((x) => under.some((y) => y.id === x.id)).at(-1)?.id ?? under[0].id);
+    }
+    const { clip, t } = this.camera!;
+    this.edit((p) => addPoint(p.events.find((x) => x.id === clip.id)!, t));
+    this.point = { id: clip.id, t };
+  }
+
+  removePoint(id: string, t: number) {
+    this.edit((p) => removePoint(p.events.find((x) => x.id === id)!, t));
+    this.point = null;
+  }
+
   remove(ripple = this.ripple) {
+    if (this.point) return this.removePoint(this.point.id, this.point.t);
     if (!this.selected.length) return;
     const ids = this.selected.filter((id) => !this.trackOf(this.project.events.find((e) => e.id === id)!)?.lock);
     this.edit((p) => {

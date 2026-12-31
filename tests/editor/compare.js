@@ -26,7 +26,9 @@ async function compare(only) {
     const mine = take(c);
     const plan = await buildPlan(p, { out: "", codec: "h264", quality: 18, maxMb: 0, from: 0, to: 1e9, height: H, draft: true });
     const url = await call("frame", { ...plan, at: Math.round(at * p.fps) });
-    const img = await createImageBitmap(await (await fetch(url)).blob());
+    const img = new Image();
+    img.src = url;
+    await img.decode();
     const theirs = take(img);
     let sum = 0, big = 0;
     for (let i = 0; i < mine.length; i++) if (i % 4 !== 3) { const d = Math.abs(mine[i] - theirs[i]); sum += d; if (d > 24) big++; }

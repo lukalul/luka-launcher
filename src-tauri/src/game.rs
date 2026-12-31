@@ -27,6 +27,18 @@ pub struct Identity {
 pub struct Prepared {
     pub command: Vec<String>,
     pub game_dir: PathBuf,
+    /// Environment variables for the game only.
+    pub env: Vec<(&'static str, &'static str)>,
+}
+
+/// Settings > Frame decoupling, for 1.8.9 and 1.7.10: luka Vulkan reads an environment variable, the Normal renderer a
+/// Java property. The game itself shows every frame when neither is given.
+fn decoupling(on: bool, renderer: &str) -> (Option<&'static str>, Vec<(&'static str, &'static str)>) {
+    match (on, renderer) {
+        (false, _) => (None, vec![]),
+        (true, "vulkan") => (None, vec![("ASTATINE_PRESENT_DEFER", "1")]),
+        (true, _) => (Some("-Dluka.swapGapUs=1000"), vec![]),
+    }
 }
 
 /// Generated once per luka folder; the game's crash reports carry it (never an account).
@@ -182,6 +194,7 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
     }
     let ram = settings.ram_mb().max(1024);
     let mut c: Vec<String> = vec![java.display().to_string()];
+    let mut env = vec![];
     // IPv4 sockets, so ping tunnels (ExitLag and the like) see the game's connections; the player's options come later and win
     c.push("-Djava.net.preferIPv4Stack=true".into());
     if v.modern {
@@ -257,6 +270,9 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
         c.push(format!("-Xmx{ram}m"));
         c.push(format!("-Djava.library.path={}", natives.display()));
         luka_properties(&mut c, root);
+        let (property, variables) = decoupling(settings.frame_decoupling(), settings.renderer());
+        c.extend(property.map(String::from)); // before the player's own Java arguments: theirs win
+        env = variables;
         if settings.no_hit_delay() {
             // Settings > No hit delay: the only place a player turns the 1.8.9 miss penalty off (Envoy's CombatState)
             c.push("-Dluka.noHitDelay=true".into());
@@ -283,7 +299,7 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
             c.push(val);
         }
     }
-    Ok(Prepared { command: c, game_dir })
+    Ok(Prepared { command: c, game_dir, env })
 }
 
 /// The game joins this server as soon as its title screen is up (luka's own `luka.join`; the modern game can do it
@@ -315,6 +331,11 @@ pub fn start(prepared: &Prepared, on_line: Arc<dyn Fn(String) + Send + Sync>, re
     }
     let mut cmd = Command::new(&prepared.command[0]);
     cmd.args(&prepared.command[1..]).current_dir(&prepared.game_dir).stdin(Stdio::null());
+    for (key, value) in &prepared.env {
+        if std::env::var_os(key).is_none() {
+            cmd.env(key, value); // one the player set on the PC wins
+        }
+    }
     if read_output {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     } else {
@@ -414,6 +435,30 @@ mod tests {
         assert_eq!(std::fs::metadata(&a).unwrap().modified().unwrap(), before);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn frame_decoupling_reaches_the_renderer_in_use() {
+        assert_eq!(decoupling(true, "vulkan"), (None, vec![("ASTATINE_PRESENT_DEFER", "1")]));
+        assert_eq!(decoupling(true, "normal"), (Some("-Dluka.swapGapUs=1000"), vec![]));
+        assert_eq!(decoupling(false, "vulkan"), (None, vec![]));
+        assert_eq!(decoupling(false, "normal"), (None, vec![]));
+    }
+
+    #[test]
+    fn the_game_gets_its_variables() {
+        let dir = std::env::temp_dir().join(format!("luka-env-{}", std::process::id()));
+        let shell: &[&str] = if cfg!(windows) { &["cmd", "/c", "set LUKA_ENV_TEST"] } else { &["sh", "-c", "env | grep LUKA_ENV_TEST"] };
+        let prepared = Prepared { command: shell.iter().map(|s| s.to_string()).collect(), game_dir: dir.clone(), env: vec![("LUKA_ENV_TEST", "1")] };
+        let lines = Arc::new(Mutex::new(vec![]));
+        let seen = lines.clone();
+        let mut running = start(&prepared, Arc::new(move |l| seen.lock().unwrap().push(l)), true).unwrap();
+        running.child.wait().unwrap();
+        for reader in running.readers.drain(..) {
+            reader.join().unwrap();
+        }
+        assert!(lines.lock().unwrap().iter().any(|l| l.trim() == "LUKA_ENV_TEST=1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

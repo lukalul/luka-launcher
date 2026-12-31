@@ -28,6 +28,7 @@ export interface SettingsView {
   discordStatus: boolean;
   nvOptimize: boolean;
   noHitDelay: boolean;
+  frameDecoupling: boolean;
   /** SubFrame, the replay mod, is installed */
   replays: boolean;
   nowPlaying: boolean;

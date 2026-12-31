@@ -25,6 +25,7 @@ const settings = {
   discordStatus: true,
   nvOptimize: true,
   noHitDelay: false,
+  frameDecoupling: true,
   replays: true,
   nowPlaying: true,
   schematics: true,

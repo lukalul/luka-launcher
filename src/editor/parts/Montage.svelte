@@ -1,6 +1,7 @@
 <script lang="ts">
   import Swords from "@lucide/svelte/icons/swords";
   import Music from "@lucide/svelte/icons/music";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import X from "@lucide/svelte/icons/x";
   import { ed } from "../lib/store.svelte";
   import { call, pick } from "../lib/bridge";
@@ -14,6 +15,7 @@
   let chosen = $state<string[]>([]);
   let song = $state.raw<Media | null>(null);
   let busy = $state("");
+  let more = $state(false);
   let o = $state<MontageOptions>({ style: "velocity", before: 2.2, after: 1.2, beats: 4, songFrom: 0, bestLast: true, title: "", gameSound: 0.5 });
   const list = $derived(ed.recordings.filter((r) => (r.info?.kills.length ?? 0) > 0));
   const kills = $derived(list.filter((r) => chosen.includes(r.path)).reduce((n, r) => n + r.info!.kills.length, 0));
@@ -72,26 +74,31 @@
   <Slider label="Beats a clip" value={o.beats} min={2} max={16} step={1} def={4} oninput={(v) => (o.beats = v)} />
 {:else}
   <button class="btn wide" onclick={pickSong}><Music size={14} /> Choose a song</button>
-  <Slider label="Before a kill" value={o.before} min={0.3} max={8} step={0.1} def={2.2} unit=" s" oninput={(v) => (o.before = v)} />
-  <Slider label="After a kill" value={o.after} min={0.2} max={5} step={0.1} def={1.2} unit=" s" oninput={(v) => (o.after = v)} />
 {/if}
 <h4>Style</h4>
-<Segmented label="Style" options={[{ value: "clean", label: "Clean" }, { value: "velocity", label: "Velocity" }, { value: "hype", label: "Hype" }]} value={o.style} onchange={(v) => (o.style = v)} />
+<Segmented label="Style" options={[{ value: "clean", label: "Calm" }, { value: "velocity", label: "Slow-mo" }, { value: "hype", label: "Wild" }]} value={o.style} onchange={(v) => (o.style = v)} />
+<button class="more" aria-expanded={more} onclick={() => (more = !more)}><ChevronDown size={13} />{more ? "Less" : "More"}</button>
+{#if more}
+  {#if !song}
+  <Slider label="Before a kill" value={o.before} min={0.3} max={8} step={0.1} def={2.2} unit=" s" oninput={(v) => (o.before = v)} />
+  <Slider label="After a kill" value={o.after} min={0.2} max={5} step={0.1} def={1.2} unit=" s" oninput={(v) => (o.after = v)} />
+  {/if}
 <Slider label="Game sound" value={o.gameSound} min={0} max={1} def={0.5} unit="%" mult={100} oninput={(v) => (o.gameSound = v)} />
-<label class="tick"><input type="checkbox" bind:checked={o.bestLast} /> Best moments at the end</label>
+<label class="tick">Best moments at the end <input class="switch" type="checkbox" bind:checked={o.bestLast} /></label>
 <input class="field" placeholder="Title at the start (optional)" bind:value={o.title} />
+{/if}
 <div class="make"><button class="btn primary wide" disabled={!chosen.length || !!busy} onclick={make}>{busy || (chosen.length ? `Make it from ${kills} kill${kills === 1 ? "" : "s"}` : "Pick recordings first")}</button>
 {#if ed.project.events.length}<p class="note">This replaces the {clock(ed.length)} timeline. Undo brings it back.</p>{/if}</div>
 
 <style>
   .lead { margin-bottom: 10px; font-size: 12px; color: var(--text-2); }
-  h4 { margin: 16px 0 8px; font-size: 11px; font-weight: 600; color: var(--text-3); }
+  h4 { margin: 16px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-2); }
   .first { margin-top: 0; }
-  .recs { max-height: 210px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sunken); }
+  .recs { max-height: 210px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
   .recs label { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 12px; }
   .recs label:hover { background: var(--surface-2); }
   .recs span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  em { display: inline-flex; align-items: center; gap: 3px; font-style: normal; font-size: 11px; color: #ff9aa8; }
+  em { display: inline-flex; align-items: center; gap: 3px; font-style: normal; font-size: 11px; color: var(--danger); }
   .none { padding: 12px; font-size: 12px; color: var(--text-3); }
   .link { margin-top: 6px; font-size: 12px; }
   .wide { width: 100%; margin: 4px 0; }
@@ -99,6 +106,6 @@
   .song { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 10px; border-radius: 6px; background: var(--surface-3); font-size: 12px; }
   .song span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .song button { display: grid; place-items: center; width: 22px; height: 22px; border: 0; background: none; color: var(--text-3); }
-  .tick { display: flex; align-items: center; gap: 8px; margin: 8px 0 10px; font-size: 12px; color: var(--text-2); }
+  .tick { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 10px; font-size: 12px; color: var(--text-2); }
   .note { margin-top: 6px; font-size: 11px; color: var(--text-3); }
 </style>

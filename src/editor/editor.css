@@ -1,0 +1,245 @@
+/*
+ * The editor's own look, on top of app.css: near-black panels, hairline borders, one accent, no glow and no gradients.
+ * Radius 10 for panels and dialogs, 8 for controls, 6 for small things.
+ */
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 400; src: url("../assets/fonts/BeVietnamPro-Regular.ttf"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 500; src: url("../assets/fonts/BeVietnamPro-Medium.ttf"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 600 900; src: url("../assets/fonts/BeVietnamPro-SemiBold.ttf"); }
+
+:root {
+  --bg: #08080a;
+  --bg-sunken: #08080a;
+  --surface-1: #0d0d10;
+  --surface-2: #16151b;
+  --surface-3: #22202a;
+  --surface-4: #2d2b37;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.11);
+
+  --text: #efeef4;
+  --text-2: #afadbb;
+  --text-3: #9694a5;
+  --text-4: #807e8f;
+
+  --accent: #9881ee;
+  --accent-hover: #a591f1;
+  --accent-press: #8871e0;
+  --accent-soft: rgba(152, 129, 238, 0.14);
+  --accent-line: rgba(152, 129, 238, 0.6);
+  --on-accent: #07080b;
+  --lavender: #b5a4f3;
+
+  --ok: #32d38f;
+  --warn: #f8ae2f;
+  --danger: #f96c7e;
+  --danger-soft: rgba(249, 108, 126, 0.12);
+
+  --font: "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+  --radius: 8px;
+  --radius-lg: 10px;
+  --radius-sm: 6px;
+}
+
+html,
+body {
+  font-feature-settings: normal;
+}
+
+b,
+h1,
+h2,
+h3 {
+  font-weight: 600;
+}
+
+::selection {
+  background: rgba(152, 129, 238, 0.35);
+}
+::-webkit-scrollbar-thumb {
+  background-color: var(--surface-4);
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: #3b3848;
+}
+
+.btn {
+  height: 30px;
+  padding: 0 12px;
+  gap: 7px;
+  border-color: var(--border-strong);
+}
+.btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.btn.primary:active:not(:disabled) {
+  background: var(--accent-press);
+}
+.btn.danger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.btn.icon {
+  width: 30px;
+  padding: 0;
+}
+.field {
+  height: 30px;
+}
+.link:hover {
+  color: var(--text);
+}
+
+/* the title of a group of things, and what is behind "More" */
+.group {
+  margin: 16px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  margin-left: -4px;
+  padding: 0 6px 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+.more:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.more svg {
+  transition: transform var(--fast) var(--ease);
+}
+.more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.more i {
+  width: 5px;
+  height: 5px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+select {
+  appearance: none;
+  height: 28px;
+  padding: 0 24px 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239694a5' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E") right 7px center / 12px no-repeat;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  outline: none;
+}
+select:hover {
+  background-color: var(--surface-3);
+}
+select:focus-visible {
+  border-color: var(--accent-line);
+}
+option {
+  background: var(--surface-2);
+}
+
+input[type="range"] {
+  appearance: none;
+  height: 18px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--p, 0%), var(--surface-4) var(--p, 0%));
+}
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 4px;
+  background: #fff;
+}
+
+/* a check mark where many can be picked, a switch where one thing is on or off */
+input[type="checkbox"] {
+  appearance: none;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+input[type="checkbox"]:checked {
+  border-color: transparent;
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2307080b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8.5l2.5 2.5L12 5.5'/%3E%3C/svg%3E") center / 14px;
+}
+input[type="checkbox"].switch {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--surface-4);
+  transition: background var(--fast) var(--ease);
+}
+input[type="checkbox"].switch::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  opacity: 0.75;
+  transition: transform var(--fast) var(--ease);
+}
+input[type="checkbox"].switch:checked {
+  background: var(--accent);
+}
+input[type="checkbox"].switch:checked::after {
+  opacity: 1;
+  transform: translateX(14px);
+}
+
+.seg {
+  padding: 2px !important;
+  border: 0 !important;
+  background: var(--surface-2) !important;
+}
+.seg > .pill {
+  top: 2px !important;
+  bottom: 2px !important;
+  left: 2px !important;
+  width: calc((100% - 4px) / var(--n)) !important;
+  border-radius: var(--radius-sm) !important;
+  border-color: transparent !important;
+  background: var(--surface-4) !important;
+}
+.seg > button {
+  white-space: nowrap;
+  height: 26px !important;
+  padding: 0 8px !important;
+  font-size: 12px !important;
+}

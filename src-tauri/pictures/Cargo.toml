@@ -1,0 +1,9 @@
+[package]
+name = "pictures"
+version = "0.0.0"
+description = "The editor's exporter: colours and layers of one video frame"
+edition = "2021"
+publish = false
+
+[dependencies]
+rayon = "1"

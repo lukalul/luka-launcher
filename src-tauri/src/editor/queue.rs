@@ -4,7 +4,7 @@
 //! One hidden game runs at a time and stays for the next job, so only the first one waits for the game to start; it
 //! closes after a minute and a half without work. Finished files are kept, so nothing is ever encoded twice.
 
-use super::media;
+use super::{boxes, media};
 use crate::props::Props;
 use crate::util::{self, Res};
 use crate::versions::GameVersion;
@@ -66,6 +66,8 @@ struct Job {
     priority: i32,
     stop: Arc<AtomicBool>,
     started: Option<Instant>,
+    /// stopped only to let an export through: it starts over afterwards
+    again: bool,
 }
 
 #[derive(Default)]
@@ -121,6 +123,14 @@ pub fn add(kind: &'static str, title: &str, key: &str, out: &Path, priority: i32
         j.priority = j.priority.max(priority);
         return j.view.id;
     }
+    let game = matches!(work, Work::Game(_));
+    if priority >= EXPORT && game {
+        // a long preview copy in the works would keep the export waiting: it makes way unless it is nearly done
+        if let Some(j) = jobs.iter_mut().find(|j| j.view.state == "running" && j.priority < EXPORT && matches!(j.work, Work::Game(_)) && j.view.seconds_left.is_none_or(|s| s > 8.0) && j.view.progress > 0.0) {
+            j.again = true;
+            j.stop.store(true, Ordering::SeqCst);
+        }
+    }
     let id = queue.next.fetch_add(1, Ordering::SeqCst) + 1;
     // finished jobs stay visible for a while, not forever
     while jobs.iter().filter(|j| !matches!(j.view.state, "waiting" | "running")).count() > 30 {
@@ -134,6 +144,7 @@ pub fn add(kind: &'static str, title: &str, key: &str, out: &Path, priority: i32
         priority,
         stop: Arc::new(AtomicBool::new(false)),
         started: None,
+        again: false,
     });
     queue.wake.notify_all();
     id
@@ -143,6 +154,7 @@ pub fn stop(id: u64) {
     let mut jobs = q().jobs.lock().unwrap();
     if let Some(j) = jobs.iter_mut().find(|j| j.view.id == id) {
         j.stop.store(true, Ordering::SeqCst);
+        j.again = false;
         if j.view.state == "waiting" {
             j.view.state = "stopped";
         }
@@ -238,6 +250,18 @@ fn finish(id: u64, r: Res<()>, stopped: bool) {
     }
 }
 
+/// Puts a job that made way for an export back in line; false when it was really stopped.
+fn wait_again(id: u64) -> bool {
+    let mut jobs = q().jobs.lock().unwrap();
+    let Some(j) = jobs.iter_mut().find(|j| j.view.id == id && j.again) else { return false };
+    j.again = false;
+    j.stop = Arc::new(AtomicBool::new(false));
+    j.started = None;
+    (j.view.state, j.view.progress, j.view.seconds_left) = ("waiting", 0.0, None);
+    j.view.message.clear();
+    true
+}
+
 fn convert_lane() {
     loop {
         let Some((id, Work::Convert { args, seconds }, out, stop)) = take(false, Duration::from_secs(3600)) else { continue };
@@ -266,6 +290,12 @@ fn left(id: u64, since: Instant, from: f64, p: f64) {
 fn part_of(out: &Path) -> PathBuf {
     let ext = out.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
     out.with_extension(format!("part.{ext}"))
+}
+
+/// Where the hidden game writes the picture of a job's first (and only) clip until it is finished (SubFrame's RenderJob).
+pub fn growing(out: &Path) -> PathBuf {
+    let part = part_of(out);
+    part.with_file_name(format!(".{}.parts", util::file_name(&part))).join("clip-000.mp4")
 }
 
 // ---------------------------------------------------------------- the hidden game
@@ -322,6 +352,9 @@ fn game_lane() {
     let mut used = Instant::now();
     loop {
         let warm = WARM.lock().unwrap().take();
+        if warm.is_some() {
+            used = Instant::now();
+        }
         if let (None, Some(mc)) = (&game, warm) {
             match start_game(&mc) {
                 Ok(g) => game = Some(g),
@@ -347,6 +380,9 @@ fn game_lane() {
             }
         }
         used = Instant::now();
+        if r.is_err() && stopped && wait_again(id) {
+            continue;
+        }
         finish(id, r, stopped);
     }
 }
@@ -406,7 +442,7 @@ fn run_game_job(game: &mut Option<Game>, id: u64, w: &GameWork, out: &Path, stop
     let mut seen = -1.0;
     let mut began = None::<Instant>;
     let result = loop {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(60));
         let s = Props::load(&status);
         let p: f64 = s.get_or("progress", "0").parse().unwrap_or(0.0);
         if p != seen {
@@ -448,14 +484,22 @@ fn run_game_job(game: &mut Option<Game>, id: u64, w: &GameWork, out: &Path, stop
     // the game is ready for the next job once it has put this one away
     let until = Instant::now() + Duration::from_secs(10);
     while !done.is_file() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     }
     for f in [done, status] {
         let _ = std::fs::remove_file(f);
     }
     let result = result.and_then(|()| {
         // a render that ended early is not a finished one
-        let made = media::probe(&part)?;
+        let mut made = boxes::film(&part).ok().filter(|f| f.duration > 0.0 && !f.pieces);
+        if made.is_none() {
+            // written in pieces and never joined with a sound: a table at the front makes it an ordinary film
+            let whole = part.with_extension("whole.mp4");
+            media::run(&["-i".into(), part.display().to_string(), "-c".into(), "copy".into(), "-movflags".into(), "+faststart".into(), whole.display().to_string()])?;
+            util::rename_retry(&whole, &part).map_err(|e| e.to_string())?;
+            made = boxes::film(&part).ok();
+        }
+        let made = made.ok_or("The finished film cannot be read")?;
         let want = (w.end - w.start) / w.speed;
         if made.duration + 0.5 < want * 0.97 {
             return Err(format!("Only {:.1} of {want:.1} seconds were encoded", made.duration));
@@ -501,6 +545,8 @@ fn start_game(mc: &str) -> Res<Game> {
     let dir = all.join(format!("{}-{}", util::now_ms(), std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("alive"), "").map_err(|e| e.to_string())?;
+    // what the first jobs will most likely ask for: the game tries these encoders while it starts
+    let _ = std::fs::write(dir.join("encoders.txt"), format!("1280 720 60 {}\n1920 1080 60 {}\n", super::preview_encoder(), media::game_args("h264", 14, 120, false)));
 
     let mut cmd = prepared.command;
     let cp = cmd.iter().position(|a| a == "-cp").ok_or("The start command has no class path")?;

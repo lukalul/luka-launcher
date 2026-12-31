@@ -154,8 +154,8 @@ export function newId(): string {
   return last.toString(36);
 }
 
-export function newTrack(kind: "video" | "audio", name: string): Track {
-  return { id: newId(), kind, name, mute: false, solo: false, lock: false, gain: 1, h: kind === "video" ? 72 : 54 };
+export function newTrack(kind: "video" | "audio", name: string, h = kind === "video" ? 72 : 54): Track {
+  return { id: newId(), kind, name, mute: false, solo: false, lock: false, gain: 1, h };
 }
 
 export function newProject(width = 1920, height = 1080, fps = 60): Project {
@@ -167,7 +167,7 @@ export function newProject(width = 1920, height = 1080, fps = 60): Project {
     blur: { frames: 1, amount: 1 },
     gain: 1,
     media: [],
-    tracks: [newTrack("video", "Text"), newTrack("video", "Video"), newTrack("audio", "Game sound"), newTrack("audio", "Music")],
+    tracks: [newTrack("video", "Text", 50), newTrack("video", "Video"), newTrack("audio", "Game sound"), newTrack("audio", "Music")],
     events: [],
     markers: [],
     loop: { a: 0, b: 0, on: false },

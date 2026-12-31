@@ -1,5 +1,6 @@
 // Draws the timeline and says what is under the mouse. No state of its own: everything comes in with the view.
 import type { Clip, Media, Project, Track } from "./types";
+import { pointsOf } from "./keys";
 import { clamp, end, hitTimes, loudness, type Overlap, speedAt, srcAt, whenOf } from "./frame";
 import type { Ready } from "./store.svelte";
 import { TRANSITIONS } from "./fx";
@@ -27,14 +28,18 @@ export interface Scene {
   ready: (c: Clip) => Ready | undefined;
   image: (url: string) => HTMLImageElement | undefined;
   hover: Hit | null;
+  /** the camera point that is picked */
+  point: { id: string; t: number } | null;
   snap: number | null;
   box: { x: number; y: number; w: number; h: number } | null;
 }
 
 export interface Hit {
-  part: "ruler" | "empty" | "body" | "left" | "right" | "fadeIn" | "fadeOut" | "level" | "loopA" | "loopB";
+  part: "ruler" | "empty" | "body" | "left" | "right" | "fadeIn" | "fadeOut" | "level" | "point" | "loopA" | "loopB";
   track?: Track;
   clip?: Clip;
+  /** a camera point: seconds from the start of its clip */
+  t?: number;
 }
 
 export const xOf = (v: View, t: number) => (t - v.scroll) * v.zoom;
@@ -50,6 +55,10 @@ export function rowsOf(p: Project, v: View): { track: Track; y: number }[] {
 }
 
 export const tracksHeight = (p: Project) => p.tracks.reduce((s, t) => s + t.h + GAP, GAP);
+
+/** Where a camera point is drawn; one at the very edge of its clip stays inside. */
+const pointX = (v: View, c: Clip, t: number) => clamp(xOf(v, c.start + t), xOf(v, c.start) + 8, Math.max(xOf(v, c.start) + 8, xOf(v, end(c)) - 9));
+const pointY = (track: Track, y: number) => y + HEAD + (track.h - HEAD) / 2;
 
 const levelY = (c: Clip, track: Track, y: number) => {
   const top = y + HEAD, room = track.h - HEAD - 4;
@@ -80,6 +89,10 @@ export function hit(s: Scene, x: number, y: number): Hit {
         if (Math.abs(x - (a + c.fadeIn * v.zoom + 5)) < 7 && !o?.before) return { part: "fadeIn", track, clip: c };
         if (Math.abs(x - (b - c.fadeOut * v.zoom - 5)) < 7 && !o?.after) return { part: "fadeOut", track, clip: c };
       }
+      if (track.kind === "video" && Math.abs(y - pointY(track, top)) < 9) {
+        const t = pointsOf(c).find((k) => k <= c.dur && Math.abs(x - pointX(v, c, k)) < 8);
+        if (t !== undefined) return { part: "point", track, clip: c, t };
+      }
       const edge = Math.min(EDGE, wide / 4);
       if (x < a + edge) return { part: "left", track, clip: c };
       if (x > b - edge) return { part: "right", track, clip: c };
@@ -93,12 +106,12 @@ export function hit(s: Scene, x: number, y: number): Hit {
 
 const COLORS: Record<string, [string, string, string]> = {
   // body, head, line
-  replay: ["#231a38", "#4a3580", "#c9a6ff"],
-  video: ["#17263b", "#2c4f7c", "#9cc6f5"],
-  image: ["#2a2331", "#5d4569", "#e2b8ee"],
-  text: ["#33260f", "#7a5a1e", "#ffd48a"],
-  solid: ["#22212a", "#474554", "#c4c2d0"],
-  audio: ["#0f2a29", "#1f5a55", "#7fdccd"],
+  replay: ["#1a1826", "#3a3358", "#b5a4f3"],
+  video: ["#141d29", "#28405e", "#8fb9ea"],
+  image: ["#231c27", "#4d3b57", "#d6b0e2"],
+  text: ["#282011", "#5f4a20", "#f3c878"],
+  solid: ["#1c1b21", "#3c3a47", "#afadbb"],
+  audio: ["#10201f", "#22494a", "#74cfc4"],
 };
 
 export function clipName(c: Clip, m?: Media): string {
@@ -116,14 +129,14 @@ export function clock(t: number, fine = false): string {
 export function draw(g: CanvasRenderingContext2D, s: Scene) {
   const { p, view: v } = s;
   g.clearRect(0, 0, v.w, v.h);
-  g.font = '500 11px "Inter Variable", "Segoe UI", sans-serif';
+  g.font = '500 11px "Be Vietnam Pro", "Segoe UI", sans-serif';
   g.textBaseline = "middle";
   const [step, minor] = steps(v.zoom);
   const first = Math.floor(v.scroll / step) * step, last = timeAt(v, v.w);
 
   for (const { track, y } of rowsOf(p, v)) {
     if (y > v.h || y + track.h < RULER) continue;
-    g.fillStyle = s.hover?.track?.id === track.id ? "#13111a" : "#100e15";
+    g.fillStyle = s.hover?.track?.id === track.id ? "#111015" : "#0d0d10";
     g.fillRect(0, y, v.w, track.h);
   }
   g.fillStyle = "rgba(255,255,255,0.035)";
@@ -156,39 +169,39 @@ export function draw(g: CanvasRenderingContext2D, s: Scene) {
   for (const m of p.markers) {
     const x = Math.round(xOf(v, m.t));
     if (x < -2 || x > v.w) continue;
-    g.fillStyle = m.label === "beat" ? "rgba(127,220,205,0.16)" : "rgba(242,169,59,0.45)";
+    g.fillStyle = m.label === "beat" ? "rgba(116,207,196,0.16)" : "rgba(248,174,47,0.45)";
     g.fillRect(x, RULER, 1, v.h);
   }
   if (s.snap !== null) {
-    g.fillStyle = "#c9a6ff";
+    g.fillStyle = "#b5a4f3";
     g.fillRect(Math.round(xOf(v, s.snap)), RULER, 1, v.h);
   }
   if (s.box) {
-    g.fillStyle = "rgba(158,89,255,0.12)";
-    g.strokeStyle = "rgba(158,89,255,0.8)";
+    g.fillStyle = "rgba(152,129,238,0.12)";
+    g.strokeStyle = "rgba(152,129,238,0.8)";
     g.lineWidth = 1;
     g.fillRect(s.box.x, s.box.y, s.box.w, s.box.h);
     g.strokeRect(s.box.x + 0.5, s.box.y + 0.5, s.box.w, s.box.h);
   }
 
-  g.fillStyle = "#0c0a11";
+  g.fillStyle = "#08080a";
   g.fillRect(0, 0, v.w, RULER);
-  g.fillStyle = "#231e2c";
+  g.fillStyle = "#1a1a1d";
   g.fillRect(0, RULER - 1, v.w, 1);
   if (p.loop.b > p.loop.a) {
     const a = xOf(v, p.loop.a), b = xOf(v, p.loop.b);
-    g.fillStyle = p.loop.on ? "rgba(158,89,255,0.35)" : "rgba(255,255,255,0.08)";
+    g.fillStyle = p.loop.on ? "rgba(152,129,238,0.35)" : "rgba(255,255,255,0.08)";
     g.fillRect(a, RULER - 8, b - a, 7);
-    g.fillStyle = p.loop.on ? "#9e59ff" : "#6f687d";
+    g.fillStyle = p.loop.on ? "#9881ee" : "#807e8f";
     g.fillRect(a, RULER - 12, 2, 11);
     g.fillRect(b - 2, RULER - 12, 2, 11);
   }
   for (let t = first; t < last; t += minor) {
     const big = Math.abs(t / step - Math.round(t / step)) < 1e-4, x = Math.round(xOf(v, t));
-    g.fillStyle = big ? "#6f687d" : "#352f41";
+    g.fillStyle = big ? "#807e8f" : "#33313d";
     g.fillRect(x, RULER - (big ? 9 : 5), 1, big ? 8 : 4);
     if (big) {
-      g.fillStyle = "#a8a1b5";
+      g.fillStyle = "#9694a5";
       g.fillText(step < 1 ? clock(t, true) : clock(t), x + 4, 10);
     }
   }
@@ -196,11 +209,11 @@ export function draw(g: CanvasRenderingContext2D, s: Scene) {
     const x = Math.round(xOf(v, m.t));
     if (x < -8 || x > v.w + 8) continue;
     if (m.label === "beat") {
-      g.fillStyle = "#7fdccd";
+      g.fillStyle = "#74cfc4";
       g.fillRect(x, RULER - 6, 1, 5);
       continue;
     }
-    g.fillStyle = "#f2a93b";
+    g.fillStyle = "#f8ae2f";
     g.beginPath();
     g.moveTo(x - 4, RULER - 11);
     g.lineTo(x + 5, RULER - 11);
@@ -237,16 +250,16 @@ function drawClip(g: CanvasRenderingContext2D, s: Scene, c: Clip, track: Track, 
       const i = clamp(Math.floor(srcAt(c, (x - a + tw / 2) / v.zoom) / st.step), 0, st.count - 1);
       g.drawImage(img, (i % st.cols) * st.w, Math.floor(i / st.cols) * st.h, st.w, st.h, x, top, tw + 0.5, room);
     }
-    g.fillStyle = "rgba(12,9,16,0.18)";
+    g.fillStyle = "rgba(8,8,10,0.18)";
     g.fillRect(l, top, rgt - l, room);
   } else if (c.kind === "solid") {
     g.fillStyle = c.color ?? "#000";
     g.fillRect(l, top, rgt - l, room);
   } else if (c.kind === "text") {
-    g.fillStyle = "rgba(255,212,138,0.9)";
-    g.font = '600 13px "Inter Variable", "Segoe UI", sans-serif';
+    g.fillStyle = "rgba(243,200,120,0.9)";
+    g.font = '600 13px "Be Vietnam Pro", "Segoe UI", sans-serif';
     g.fillText(clipName(c), Math.max(a, 0) + 9, top + room / 2);
-    g.font = '500 11px "Inter Variable", "Segoe UI", sans-serif';
+    g.font = '500 11px "Be Vietnam Pro", "Segoe UI", sans-serif';
   }
   if (track.kind === "audio" && r?.peaks) {
     const mid = top + room / 2, half = room / 2 - 2, peaks = r.peaks;
@@ -268,7 +281,7 @@ function drawClip(g: CanvasRenderingContext2D, s: Scene, c: Clip, track: Track, 
   }
 
   // fades and crossfades as darker corners
-  g.fillStyle = "rgba(8,6,11,0.6)";
+  g.fillStyle = "rgba(8,8,10,0.6)";
   const ramp = (x0: number, x1: number, up: boolean) => {
     g.beginPath();
     g.moveTo(x0, y);
@@ -292,7 +305,7 @@ function drawClip(g: CanvasRenderingContext2D, s: Scene, c: Clip, track: Track, 
 
   // speed ramp
   if (c.ramp && c.ramp.length > 1 && track.kind === "video") {
-    g.strokeStyle = "#ffb84d";
+    g.strokeStyle = "#f8ae2f";
     g.lineWidth = 1.5;
     g.beginPath();
     for (let x = l; x <= rgt; x += 3) {
@@ -303,14 +316,14 @@ function drawClip(g: CanvasRenderingContext2D, s: Scene, c: Clip, track: Track, 
   }
 
   // name
-  g.fillStyle = on ? "#8b4fe6" : head;
+  g.fillStyle = on ? "#9881ee" : head;
   g.fillRect(l, y, rgt - l, HEAD - 1);
   const text = clipName(c, m), nx = Math.max(a, 0) + (on ? 13 : 7);
-  g.fillStyle = "#fff";
+  g.fillStyle = on ? "#07080b" : "#efeef4";
   let extra = "";
-  if (c.ramp && c.ramp.length > 1) extra = "ramp";
+  if (c.ramp && c.ramp.length > 1) extra = "speed curve";
   else if (Math.abs(c.speed - 1) > 0.001) extra = `${Math.round(c.speed * 100)}%`;
-  if (c.fx.some((f) => f.on)) extra += (extra ? "  " : "") + "fx";
+  if (c.fx.some((f) => f.on)) extra += (extra ? "  " : "") + "effects";
   if (w > 26) {
     g.save();
     g.beginPath();
@@ -318,14 +331,14 @@ function drawClip(g: CanvasRenderingContext2D, s: Scene, c: Clip, track: Track, 
     g.clip();
     g.fillText(text, nx, y + 9);
     if (extra) {
-      g.fillStyle = line;
+      g.fillStyle = on ? "#07080b" : line;
       g.fillText(extra, nx + g.measureText(text).width + 8, y + 9);
     }
     g.restore();
   }
   const wait = c.kind === "media" && !r?.url;
   if (wait && w > 60 && track.kind === "video") {
-    g.fillStyle = r?.error || !m ? "#f06a6a" : "#c9a6ff";
+    g.fillStyle = r?.error || !m ? "#f96c7e" : "#b5a4f3";
     g.fillText(r?.error ? "Not ready: click to see why" : "Getting ready…", Math.max(a, 0) + 8, top + room / 2);
   }
 
@@ -335,34 +348,52 @@ function drawClip(g: CanvasRenderingContext2D, s: Scene, c: Clip, track: Track, 
       const t = whenOf(c, k.t);
       if (t === null) continue;
       const x = a + t * v.zoom;
-      g.fillStyle = "#ff5d73";
+      g.fillStyle = "#f96c7e";
       g.beginPath();
-      g.moveTo(x, y + h - 9);
-      g.lineTo(x + 4.5, y + h - 4.5);
-      g.lineTo(x, y + h);
-      g.lineTo(x - 4.5, y + h - 4.5);
+      g.arc(x, y + h - 6, 3, 0, 7);
       g.fill();
     }
   }
-  // keyframes
-  if (on && c.keys) {
-    g.fillStyle = "#ffe08a";
-    for (const list of Object.values(c.keys)) for (const k of list) if (k.t >= 0 && k.t <= c.dur) g.fillRect(a + k.t * v.zoom - 2, y + HEAD + 1, 4, 4);
+  // camera points, with the line the picture glides along
+  if (c.keys && track.kind === "video") {
+    const yy = pointY(track, y), all = pointsOf(c).filter((t) => t >= 0 && t <= c.dur);
+    if (all.length > 1) {
+      g.fillStyle = "rgba(8,8,10,0.55)";
+      const x0 = pointX(v, c, all[0]), x1 = pointX(v, c, all[all.length - 1]);
+      g.fillRect(x0, yy - 2, x1 - x0, 4);
+      g.fillStyle = "#efeef4";
+      g.fillRect(x0, yy - 0.5, x1 - x0, 1);
+    }
+    for (const t of all) {
+      const x = pointX(v, c, t), at = s.hover?.part === "point" && s.hover.clip?.id === c.id && s.hover.t === t;
+      const picked = s.point?.id === c.id && Math.abs(s.point.t - t) < 0.012, k = at || picked ? 7.5 : 6;
+      g.beginPath();
+      g.moveTo(x, yy - k);
+      g.lineTo(x + k, yy);
+      g.lineTo(x, yy + k);
+      g.lineTo(x - k, yy);
+      g.closePath();
+      g.fillStyle = picked ? "#9881ee" : "#efeef4";
+      g.strokeStyle = "#08080a";
+      g.lineWidth = 2;
+      g.stroke();
+      g.fill();
+    }
   }
   for (const f of c.fx) {
     if (!f.on || !f.at || f.at === "always" || track.kind !== "video") continue;
-    g.fillStyle = "rgba(255,224,138,0.8)";
+    g.fillStyle = "rgba(248,174,47,0.8)";
     for (const t of hitTimes(s.p, c, f.at, m)) g.fillRect(a + t * v.zoom, y + HEAD - 3, 2, 3);
   }
 
   // handles
   if ((over || on) && w > 34 && !track.lock) {
-    g.fillStyle = "#fff";
+    g.fillStyle = on ? "#07080b" : "#efeef4";
     if (!o.before) { g.beginPath(); g.arc(a + c.fadeIn * v.zoom + 5, y + 5, 2.5, 0, 7); g.fill(); }
     if (!o.after) { g.beginPath(); g.arc(b - c.fadeOut * v.zoom - 6, y + 5, 2.5, 0, 7); g.fill(); }
   }
   g.restore();
-  g.strokeStyle = on ? "#c79bff" : "rgba(255,255,255,0.09)";
+  g.strokeStyle = on ? "#9881ee" : "rgba(255,255,255,0.09)";
   g.lineWidth = on ? 1.5 : 1;
   g.beginPath();
   g.roundRect(a + 0.5, y + 0.5, w - 1, h - 1, Math.min(5, w / 2));
@@ -371,7 +402,7 @@ function drawClip(g: CanvasRenderingContext2D, s: Scene, c: Clip, track: Track, 
   // the transition into this clip
   if (o.before * v.zoom > 14 && track.kind === "video") {
     const x0 = a, x1 = a + o.before * v.zoom;
-    g.fillStyle = "rgba(158,89,255,0.28)";
+    g.fillStyle = "rgba(152,129,238,0.28)";
     g.fillRect(x0, y + HEAD, x1 - x0, h - HEAD);
     g.strokeStyle = "rgba(255,255,255,0.55)";
     g.lineWidth = 1;

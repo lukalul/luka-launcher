@@ -3,6 +3,7 @@
 
 use crate::util::{self, Res};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -35,6 +36,75 @@ const PACKAGE: Package = if cfg!(windows) {
 static FFMPEG: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// The last search only found an ffmpeg without x264.
 static WITHOUT_H264: AtomicBool = AtomicBool::new(false);
+
+/// What was found out about an ffmpeg, kept in `encoders.json`: every question is a program start, which can take a
+/// second, and the answers only change with the file or the graphics card (`recheck`).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(default)]
+struct Known {
+    exe: PathBuf,
+    bytes: u64,
+    modified: u64,
+    gpu: Option<String>,
+    codecs: BTreeMap<String, bool>,
+    /// it can write a film that plays while it is written
+    pieces: Option<bool>,
+}
+
+impl Known {
+    fn of(exe: &Path) -> Known {
+        let bytes = std::fs::metadata(exe).map(|m| m.len()).unwrap_or(0);
+        Known { exe: exe.into(), bytes, modified: util::modified_ms(exe) as u64, ..Default::default() }
+    }
+
+    fn still(&self, exe: &Path) -> bool {
+        let now = Known::of(exe);
+        now.bytes > 0 && (&self.exe, self.bytes, self.modified) == (&now.exe, now.bytes, now.modified)
+    }
+}
+
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+fn known_file() -> PathBuf {
+    super::dir().join("encoders.json")
+}
+
+fn known() -> Known {
+    KNOWN.lock().unwrap().get_or_insert_with(|| std::fs::read(known_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()).clone()
+}
+
+fn remember(change: impl FnOnce(&mut Known)) {
+    let mut k = known();
+    change(&mut k);
+    let _ = util::write_atomic(&known_file(), &serde_json::to_vec(&k).unwrap());
+    *KNOWN.lock().unwrap() = Some(k);
+}
+
+/// Whether everything about the encoders is known without starting anything.
+pub fn all_known() -> bool {
+    let k = known();
+    ffmpeg_file().is_some_and(|f| k.still(&f)) && k.gpu.is_some() && k.pieces.is_some() && ["hevc", "av1"].iter().all(|c| k.codecs.contains_key(*c))
+}
+
+/// Tests again what an earlier start found out (another graphics card, another driver); true when something changed.
+pub fn recheck() -> bool {
+    let before = known();
+    if ffmpeg().map(|exe| !runs(&exe)).unwrap_or(true) {
+        *FFMPEG.lock().unwrap() = None;
+        remember(|k| *k = Known::default());
+        return true;
+    }
+    let gpu = find_gpu();
+    if Some(gpu) != before.gpu.as_deref() {
+        remember(|k| (k.gpu, k.codecs, k.pieces) = (Some(gpu.into()), BTreeMap::new(), None));
+    } else {
+        for codec in ["hevc", "av1"] {
+            let ok = test_codec(codec, gpu);
+            remember(|k| { k.codecs.insert(codec.into(), ok); });
+        }
+    }
+    known() != before
+}
 
 pub fn command(exe: &Path) -> Command {
     let mut c = util::quiet_command(&exe.display().to_string());
@@ -73,12 +143,8 @@ fn own_copy() -> PathBuf {
     super::dir().join("bin").join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" })
 }
 
-/// The ffmpeg to use: the one set in the game, the game's own copy, one on PATH, or the editor's download.
-pub fn ffmpeg() -> Res<PathBuf> {
-    let mut known = FFMPEG.lock().unwrap();
-    if let Some(p) = known.as_ref() {
-        return Ok(p.clone());
-    }
+/// Where an ffmpeg can be, best first: the editor's download, the one set in the game, the game's own copy, one on PATH.
+fn places() -> Vec<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let mut tries = vec![own_copy()];
     for v in crate::versions::ALL {
@@ -89,16 +155,35 @@ pub fn ffmpeg() -> Res<PathBuf> {
         }
         tries.push(game.join("subframe/ffmpeg").join(name));
     }
-    tries.push(PathBuf::from("ffmpeg"));
+    tries.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths).map(|d| d.join(name)));
+    tries.retain(|t| t.is_file());
+    tries
+}
+
+/// The file `ffmpeg` will most likely use, without starting it.
+pub fn ffmpeg_file() -> Option<PathBuf> {
+    FFMPEG.lock().unwrap().clone().or_else(|| places().into_iter().next())
+}
+
+/// The ffmpeg to use.
+pub fn ffmpeg() -> Res<PathBuf> {
+    let mut known_path = FFMPEG.lock().unwrap();
+    if let Some(p) = known_path.as_ref() {
+        return Ok(p.clone());
+    }
     let mut poor = false;
-    for t in tries {
-        if (t.components().count() == 1 || t.is_file()) && runs(&t) {
-            if !writes_h264(&t) {
+    for t in places() {
+        let tried = known().still(&t);
+        if tried || runs(&t) {
+            if !tried && !writes_h264(&t) {
                 poor = true;
                 continue;
             }
+            if !tried {
+                remember(|k| *k = Known::of(&t));
+            }
             WITHOUT_H264.store(false, Ordering::SeqCst);
-            *known = Some(t.clone());
+            *known_path = Some(t.clone());
             return Ok(t);
         }
     }
@@ -129,6 +214,7 @@ pub fn download_ffmpeg(progress: &mut dyn FnMut(f64)) -> Res<()> {
     let found = take_out(&zip, &folder, &exe)?;
     let _ = std::fs::remove_file(&zip);
     if found && runs(&exe) && writes_h264(&exe) {
+        remember(|k| *k = Known::of(&exe));
         *FFMPEG.lock().unwrap() = Some(exe);
         WITHOUT_H264.store(false, Ordering::SeqCst);
         Ok(())
@@ -258,7 +344,8 @@ fn parse_probe(text: &str) -> Option<Probe> {
                     }
                 }
                 if part.trim().ends_with(" fps") {
-                    p.fps = part.trim().trim_end_matches(" fps").replace('k', "000").parse().unwrap_or(0.0);
+                    let n = part.trim().trim_end_matches(" fps");
+                    p.fps = n.trim_end_matches('k').parse().unwrap_or(0.0) * if n.ends_with('k') { 1000.0 } else { 1.0 };
                 }
             }
             p.picture = p.width > 0;
@@ -295,6 +382,28 @@ pub fn strip_layout(p: &Probe) -> Strip {
     Strip { count, cols: STRIP_COLS, w: STRIP_W, h, step }
 }
 
+fn strip_filter(s: &Strip) -> String {
+    format!("fps={}:start_time=0:round=down,tpad=stop_mode=clone:stop=8,scale={}:{},tile={}x{}", 1.0 / s.step, s.w, s.h, s.cols, s.count.div_ceil(s.cols))
+}
+
+/// The strip and the sound curve of a preview copy in one go: one program start instead of two.
+pub fn make_both(src: &Path, p: &Probe, strip: &Path, peaks: &Path) -> Res<()> {
+    let s = strip_layout(p);
+    let part = strip.with_extension("part.jpg");
+    let mut child = command(&ffmpeg()?)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-skip_frame", "nokey", "-i"]).arg(src)
+        .args(["-map", "0:v:0", "-vf", &strip_filter(&s), "-frames:v", "1", "-q:v", "5"]).arg(&part)
+        .args(["-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("The preview copy cannot be read".into());
+    }
+    util::write_atomic(peaks, &peaks_of(&samples(&raw)))?;
+    util::rename_retry(&part, strip).map_err(|e| e.to_string())
+}
+
 pub fn make_strip(src: &Path, p: &Probe, many_keyframes: bool, out: &Path) -> Res<()> {
     let s = strip_layout(p);
     let part = out.with_extension("part.jpg");
@@ -304,20 +413,54 @@ pub fn make_strip(src: &Path, p: &Probe, many_keyframes: bool, out: &Path) -> Re
     }
     a.extend([
         "-i".into(), src.display().to_string(), "-an".into(),
-        "-vf".into(), format!("fps={}:start_time=0:round=down,tpad=stop_mode=clone:stop=8,scale={}:{},tile={}x{}", 1.0 / s.step, s.w, s.h, s.cols, s.count.div_ceil(s.cols)),
+        "-vf".into(), strip_filter(&s),
         "-frames:v".into(), "1".into(), "-q:v".into(), "5".into(), part.display().to_string(),
     ]);
     run(&a)?;
     util::rename_retry(&part, out).map_err(|e| e.to_string())
 }
 
+/// The strip of a recording out of the small pictures it carries (seconds, JPEG), for the time before there is a film of it.
+pub fn strip_from(pictures: &[(f64, Vec<u8>)], duration: f64, out: &Path) -> Res<Strip> {
+    use std::io::Write;
+    let mut s = strip_layout(&Probe { duration, width: 16, height: 9, ..Default::default() });
+    s.step = s.step.max(1.0);
+    s.count = ((duration / s.step).ceil() as u32).clamp(1, 240);
+    let part = out.with_extension("part.jpg");
+    let mut child = command(&ffmpeg()?)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-", "-vf"])
+        .arg(format!("scale={}:{},tile={}x{}", s.w, s.h, s.cols, s.count.div_ceil(s.cols)))
+        .args(["-frames:v", "1", "-q:v", "5"]).arg(&part)
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut to = child.stdin.take().unwrap();
+    for n in 0..s.count {
+        let at = n as f64 * s.step;
+        let i = pictures.partition_point(|p| p.0 < at + s.step / 2.0).saturating_sub(1);
+        if to.write_all(&pictures[i].1).is_err() {
+            break;
+        }
+    }
+    drop(to);
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("The pictures of this recording cannot be read".into());
+    }
+    util::rename_retry(&part, out).map_err(|e| e.to_string())?;
+    Ok(s)
+}
+
 pub const PEAKS_PER_SECOND: usize = 100;
 
 /// The loudest sample of every 10 ms, one byte each.
 pub fn make_peaks(src: &Path, out: &Path) -> Res<()> {
-    let pcm = decode_mono(src, 8000)?;
-    let peaks: Vec<u8> = pcm.chunks(8000 / PEAKS_PER_SECOND).map(|c| (c.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) >> 7).min(255) as u8).collect();
-    util::write_atomic(out, &peaks)
+    util::write_atomic(out, &peaks_of(&decode_mono(src, 8000)?))
+}
+
+fn peaks_of(pcm: &[i16]) -> Vec<u8> {
+    pcm.chunks(8000 / PEAKS_PER_SECOND).map(|c| (c.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) >> 7).min(255) as u8).collect()
+}
+
+fn samples(raw: &[u8]) -> Vec<i16> {
+    raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
 }
 
 pub fn decode_mono(src: &Path, rate: u32) -> Res<Vec<i16>> {
@@ -328,7 +471,7 @@ pub fn decode_mono(src: &Path, rate: u32) -> Res<Vec<i16>> {
     let mut raw = Vec::new();
     child.stdout.take().unwrap().read_to_end(&mut raw).map_err(|e| e.to_string())?;
     let _ = child.wait();
-    Ok(raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+    Ok(samples(&raw))
 }
 
 // ---------------------------------------------------------------- encoders
@@ -379,30 +522,70 @@ pub fn last_filter(args: &str) -> &'static str {
     if args.contains("_vaapi") { UPLOAD } else { "" }
 }
 
+fn find_gpu() -> &'static str {
+    kinds().iter().find(|k| if **k == "vaapi" { !vaapi_device().is_empty() } else { works(&format!("-c:v h264_{k} -pix_fmt yuv420p"), "640x360", "") }).copied().unwrap_or("")
+}
+
+fn kinds() -> &'static [&'static str] {
+    if cfg!(windows) { &["nvenc", "amf", "qsv"] } else { &["nvenc", "vaapi", "qsv"] }
+}
+
+/// One test at a time: who asks for the same thing meanwhile gets the first one's answer.
+static TESTING: Mutex<()> = Mutex::new(());
+
 /// The graphics card's encoder family that works here: nvenc, amf, vaapi, qsv, or "" for the processor.
 pub fn gpu() -> &'static str {
-    static GPU: OnceLock<&'static str> = OnceLock::new();
-    GPU.get_or_init(|| {
-        let order: &[&str] = if cfg!(windows) { &["nvenc", "amf", "qsv"] } else { &["nvenc", "vaapi", "qsv"] };
-        order.iter().find(|k| if **k == "vaapi" { !vaapi_device().is_empty() } else { works(&format!("-c:v h264_{k} -pix_fmt yuv420p"), "640x360", "") }).copied().unwrap_or("")
+    let _ = ffmpeg(); // what is known belongs to this one
+    let read = || known().gpu.map(|g| kinds().iter().find(|k| **k == g).copied().unwrap_or(""));
+    read().unwrap_or_else(|| {
+        let _one = TESTING.lock().unwrap();
+        read().unwrap_or_else(|| {
+            let kind = find_gpu();
+            remember(|k| k.gpu = Some(kind.into()));
+            kind
+        })
     })
 }
 
-pub fn has_codec(codec: &str) -> bool {
-    static KNOWN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-    if codec == "h264" {
-        return true;
-    }
-    if let Some((_, ok)) = KNOWN.lock().unwrap().iter().find(|(c, _)| c == codec) {
-        return *ok;
-    }
-    let ok = match gpu() {
+fn test_codec(codec: &str, kind: &str) -> bool {
+    match kind {
         "" => false,
         "vaapi" => works(&format!("-c:v {codec}_vaapi -rc_mode CQP -qp 20"), "640x360", vaapi_device()),
         kind => works(&format!("-c:v {codec}_{kind} -pix_fmt yuv420p"), "640x360", ""),
-    };
-    KNOWN.lock().unwrap().push((codec.into(), ok));
-    ok
+    }
+}
+
+pub fn has_codec(codec: &str) -> bool {
+    if codec == "h264" {
+        return true;
+    }
+    let kind = gpu();
+    let read = || known().codecs.get(codec).copied();
+    read().unwrap_or_else(|| {
+        let _one = TESTING.lock().unwrap();
+        read().unwrap_or_else(|| {
+            let ok = test_codec(codec, kind);
+            remember(|k| { k.codecs.insert(codec.into(), ok); });
+            ok
+        })
+    })
+}
+
+/// Added to a recording's preview, so it can be played while it is written.
+pub const PIECES: &str = " -movflags +frag_keyframe+empty_moov+default_base_moof";
+
+/// Whether the hidden game's test of its encoder arguments (into nothing) accepts `PIECES` with this ffmpeg.
+pub fn writes_pieces() -> bool {
+    gpu();
+    let read = || known().pieces;
+    read().unwrap_or_else(|| {
+        let _one = TESTING.lock().unwrap();
+        read().unwrap_or_else(|| {
+            let ok = works(&format!("-c:v libx264 -pix_fmt yuv420p{PIECES}"), "256x256", "");
+            remember(|k| k.pieces = Some(ok));
+            ok
+        })
+    })
 }
 
 /// Output arguments at a constant quality (lower = better, about 12 to 30), with a keyframe every `gop` frames.

@@ -14,11 +14,10 @@
   import Timeline from "./parts/Timeline.svelte";
   import Export from "./parts/Export.svelte";
   import Dialog from "./parts/Dialog.svelte";
-  import Segmented from "../components/Segmented.svelte";
 
   let preview = $state<Preview>();
   let seen = $state(false);
-  let bottom = $state(Math.min(420, Math.max(270, innerHeight * 0.38)));
+  let bottom = $state(Math.min(420, Math.max(innerHeight < 720 ? 236 : 270, innerHeight * 0.38)));
 
   onMount(() => {
     void ed.try(() => ed.start());
@@ -34,7 +33,7 @@
 
   function key(e: KeyboardEvent) {
     if (ed.screen !== "edit") return;
-    if (e.key === "Escape") { if (ed.dialog) ed.dialog = ""; else if (ed.drag) ed.drag = null; else ed.selected = []; return; }
+    if (e.key === "Escape") { if (ed.dialog) ed.dialog = ""; else if (ed.drag) ed.drag = null; else if (ed.point) ed.point = null; else ed.selected = []; return; }
     if (typing(e) || ed.dialog) return;
     const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
     const run = (f: () => void) => { e.preventDefault(); f(); };
@@ -64,6 +63,7 @@
     else if (k === "q") ed.trimHere("in");
     else if (k === "w") ed.trimHere("out");
     else if (k === "m") ed.addMarker();
+    else if (k === "k") ed.addPoint();
     else if (k === "n") ed.snap = !ed.snap;
     else if (k === "r") ed.ripple = !ed.ripple;
     else if (k === "l") ed.edit((p) => (p.loop.on = !p.loop.on && p.loop.b > p.loop.a));
@@ -81,7 +81,7 @@
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
   }
-  const KEYS = [["Space", "Play or pause"], ["S", "Split at the playhead"], ["Q / W", "Trim the start / end to the playhead"], ["Del", "Delete"], ["Shift+Del", "Delete and close the gap"], ["Left / Right", "One frame (Shift: ten)"], ["Up / Down", "Previous / next cut"], ["M", "Marker"], ["I / O", "Loop start / end"], ["T", "Add text"], ["N", "Snapping"], ["R", "Close gaps by itself"], ["U", "Unlink picture and sound"], ["Ctrl+Z / Y", "Undo / redo"], ["Ctrl+C / V / D", "Copy, paste, duplicate"], ["Ctrl+Shift+V", "Paste the look only"], ["Ctrl+E", "Export"], ["Wheel", "Zoom the timeline (Shift: move)"], ["Ctrl + edge", "Stretch a clip (speed)"], ["Alt + drag", "Without snapping"], ["Shift + drag", "Drag a copy"], ["Alt + click", "Only the picture or only the sound"]];
+  const KEYS = [["Space", "Play or pause"], ["S", "Split at the white line"], ["Q / W", "Cut off what is before / after it"], ["Del", "Delete"], ["Shift+Del", "Delete and close the gap"], ["Left / Right", "One frame (Shift: ten)"], ["Up / Down", "Previous / next cut"], ["K", "Add a camera point"], ["M", "Marker"], ["I / O", "Loop start / end"], ["T", "Add text"], ["N", "Clips stick to each other"], ["R", "Close gaps by itself"], ["U", "Unlink picture and sound"], ["Ctrl+Z / Y", "Undo / redo"], ["Ctrl+C / V / D", "Copy, paste, duplicate"], ["Ctrl+Shift+V", "Paste the look only"], ["Ctrl+E", "Export"], ["Wheel", "Zoom the timeline (Shift: move)"], ["Ctrl + edge", "Stretch a clip (speed)"], ["Alt + drag", "Without snapping"], ["Shift + drag", "Drag a copy"], ["Alt + click", "Only the picture or only the sound"]];
 </script>
 
 <svelte:window onkeydown={key} onbeforeunload={() => void ed.save()} />
@@ -111,39 +111,35 @@
   <Dialog title="Shortcuts" width={620} close={() => (ed.dialog = "")}><div class="keys">{#each KEYS as [k, v] (k)}<div><kbd>{k}</kbd><span>{v}</span></div>{/each}</div></Dialog>
 {/if}
 {#if ed.dialog === "project"}
-  <Dialog title="Size and frame rate" close={() => (ed.dialog = "")}>
+  <Dialog title="Shape of the video" close={() => (ed.dialog = "")}>
     <div class="formats">{#each FORMATS as f (f.name)}<button class:on={ed.project.width === f.w && ed.project.height === f.h} onclick={() => ed.edit((p) => { p.width = f.w; p.height = f.h; })}><b>{f.name}</b><span>{f.w}×{f.h}, {f.hint}</span></button>{/each}</div>
-    <p class="muted">Frames a second</p>
-    <Segmented label="Frames a second" options={[30, 60, 120].map((v) => ({ value: String(v), label: String(v) }))} value={String(ed.project.fps)} onchange={(v) => ed.edit((p) => (p.fps = +v))} />
+    <p class="muted">Sharpness and frames a second are chosen when you export.</p>
   </Dialog>
 {/if}
 {#if ed.toast}{#key ed.toast.id}<div class="toast" class:bad={ed.toast.bad} role="status" transition:fly={{ y: 12, duration: 180 }}>{ed.toast.text}</div>{/key}{/if}
 
 <style>
   .editor { height: 100%; display: flex; flex-direction: column; background: var(--bg); }
-  .top { flex: 1; min-height: 0; display: grid; grid-template-columns: 330px minmax(0, 1fr) 306px; }
-  .codecs { display: flex; align-items: center; gap: 16px; flex-shrink: 0; padding: 10px 16px; border-bottom: 1px solid rgba(242, 169, 59, 0.35); background: rgba(242, 169, 59, 0.07); font-size: 12.5px; }
+  .top { flex: 1; min-height: 0; display: grid; grid-template-columns: 324px minmax(0, 1fr) 300px; }
+  @media (max-width: 1240px) { .top { grid-template-columns: 288px minmax(0, 1fr) 280px; } }
+  .codecs { display: flex; align-items: center; gap: 16px; flex-shrink: 0; padding: 10px 16px; border-bottom: 1px solid var(--border-strong); background: rgba(248, 174, 47, 0.08); font-size: 12.5px; }
   .codecs p { flex: 1; color: var(--text-2); }
   .codecs b { color: var(--text); }
   .codecs code { color: var(--text); user-select: text; }
   .split { height: 5px; margin: -2px 0; z-index: 5; cursor: ns-resize; flex-shrink: 0; }
-  .split:hover { background: var(--accent-line); }
+  .split:hover { background: var(--accent-soft); }
   .bottom { flex-shrink: 0; min-height: 0; }
-  .ghost { position: fixed; z-index: 95; max-width: 220px; padding: 5px 10px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 500; pointer-events: none; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .toast { position: fixed; left: 50%; bottom: 24px; z-index: 99; max-width: 560px; padding: 10px 16px; translate: -50% 0; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-3); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
-  .toast.bad { border-color: rgba(240, 106, 106, 0.5); }
+  .ghost { position: fixed; z-index: 95; max-width: 220px; padding: 5px 10px; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 500; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toast { position: fixed; left: 50%; bottom: 24px; z-index: 99; max-width: 560px; padding: 10px 16px; translate: -50% 0; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-3); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+  .toast.bad { border-color: var(--danger); }
   .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; }
   .keys div { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; }
   .keys span { color: var(--text-2); }
   kbd { flex-shrink: 0; min-width: 92px; font: inherit; font-size: 12px; font-weight: 600; }
-  .formats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+  .formats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
   .formats button { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); text-align: left; }
   .formats button.on { border-color: var(--accent); background: var(--accent-soft); }
   .formats b { display: block; }
   .formats span { font-size: 11.5px; color: var(--text-2); }
-  .muted { margin-bottom: 8px; font-size: 12.5px; }
-  :global(.editor input[type="range"]) { appearance: none; height: 16px; background: transparent; }
-  :global(input[type="range"]::-webkit-slider-runnable-track) { height: 3px; border-radius: 3px; background: linear-gradient(to right, var(--accent) var(--p, 0%), var(--surface-3) var(--p, 0%)); }
-  :global(.editor input[type="range"]::-webkit-slider-thumb) { appearance: none; width: 11px; height: 11px; margin-top: -4px; border-radius: 50%; background: #fff; }
-  :global(input[type="checkbox"]) { accent-color: var(--accent); }
+  .muted { font-size: 12px; color: var(--text-3); }
 </style>

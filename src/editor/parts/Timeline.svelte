@@ -6,22 +6,22 @@
   import Volume2 from "@lucide/svelte/icons/volume-2";
   import VolumeX from "@lucide/svelte/icons/volume-x";
   import Lock from "@lucide/svelte/icons/lock";
-  import LockOpen from "@lucide/svelte/icons/lock-open";
   import Headphones from "@lucide/svelte/icons/headphones";
   import Scissors from "@lucide/svelte/icons/scissors";
-  import Magnet from "@lucide/svelte/icons/magnet";
   import Trash from "@lucide/svelte/icons/trash-2";
-  import Flag from "@lucide/svelte/icons/flag";
-  import Plus from "@lucide/svelte/icons/plus";
+  import Diamond from "@lucide/svelte/icons/diamond";
+  import Ellipsis from "@lucide/svelte/icons/ellipsis";
+  import ZoomOut from "@lucide/svelte/icons/zoom-out";
   import Repeat from "@lucide/svelte/icons/repeat";
   import FoldHorizontal from "@lucide/svelte/icons/fold-horizontal";
   import Maximize from "@lucide/svelte/icons/maximize";
   import { ed, trimStart, closeGap } from "../lib/store.svelte";
   import { player } from "../lib/player";
-  import { clamp, crop, end, played, srcEnd, whenOf } from "../lib/frame";
+  import { clamp, crop, end, played, srcEnd, valueAt, whenOf } from "../lib/frame";
   import { draw, hit, levelFrom, RULER, rowsOf, timeAt, tracksHeight, xOf, type Hit, type Scene } from "../lib/timeline";
   import { gameLook } from "../lib/people";
-  import type { Clip, Project } from "../lib/types";
+  import { movePoint, pointsOf } from "../lib/keys";
+  import type { Clip, Project, Track } from "../lib/types";
   import Menu, { type Item } from "./Menu.svelte";
 
   let canvas: HTMLCanvasElement;
@@ -47,7 +47,7 @@
   }
 
   const view = $derived({ zoom: ed.zoom, scroll: ed.scroll, top, w, h });
-  const scene = $derived<Scene>({ p: ed.project, view, selected: new Set(ed.selected), overlaps: ed.overlaps, media: ed.media, ready: ed.readyOf, image, hover, snap: snapAt, box });
+  const scene = $derived<Scene>({ p: ed.project, view, selected: new Set(ed.selected), overlaps: ed.overlaps, media: ed.media, ready: ed.readyOf, image, hover, point: ed.point, snap: snapAt, box });
   let queued = 0;
   $effect(() => {
     void [scene, ed.ready, pictures];
@@ -163,6 +163,7 @@
       }, () => ed.settle());
     }
     if (f.part === "empty") {
+      ed.point = null;
       if (!e.ctrlKey) ed.selected = [];
       const keep = ed.selected, t0 = timeAt(view, x), y0 = y;
       return begin(e, (m) => {
@@ -175,6 +176,26 @@
       }, () => { if (!box) ed.seek(t0); player.jumped(); box = null; });
     }
     const c = f.clip!, track = f.track!;
+    if (f.part === "point" && !e.ctrlKey) {
+      const t = f.t!;
+      ed.playing = false;
+      if (!ed.selected.includes(c.id)) ed.select(c.id);
+      ed.point = { id: c.id, t };
+      ed.seek(c.start + t);
+      player.jumped();
+      let moved = false;
+      return begin(e, (m) => {
+        const q = at(m);
+        if (!moved && Math.abs(q.x - x) < 4) return;
+        moved = true;
+        let to = t + (q.x - x) / ed.zoom;
+        to += snapping([c.start + to], new Set(), [], m.altKey);
+        ed.live((p) => (to = movePoint(p.events.find((k) => k.id === c.id)!, t, to)));
+        ed.point = { id: c.id, t: to };
+        ed.seek(c.start + to);
+      }, done);
+    }
+    ed.point = null;
     const was = ed.selected.includes(c.id);
     if (e.ctrlKey && f.part === "body") { ed.select(c.id, true); return; }
     if (e.altKey && f.part === "body") ed.selected = [c.id]; // one half of a linked pair
@@ -307,7 +328,7 @@
     hover?.track?.lock ? "not-allowed"
     : hover?.part === "left" || hover?.part === "right" || hover?.part === "loopA" || hover?.part === "loopB" ? "ew-resize"
     : hover?.part === "level" ? "ns-resize"
-    : hover?.part === "fadeIn" || hover?.part === "fadeOut" ? "pointer"
+    : hover?.part === "fadeIn" || hover?.part === "fadeOut" || hover?.part === "point" ? "pointer"
     : hover?.part === "body" ? "grab" : "default");
 
   function context(e: MouseEvent) {
@@ -338,10 +359,22 @@
       return;
     }
     if (!ed.selected.includes(c.id)) ed.select(c.id);
+    if (f.part === "point") {
+      const k = f.t!;
+      ed.point = { id: c.id, t: k };
+      menu = { x: e.clientX, y: e.clientY, items: [
+        { label: "Go to this camera point", run: () => { ed.seek(c.start + k); player.jumped(); } },
+        { label: "Delete this camera point", keys: "Del", run: () => ed.removePoint(c.id, k) },
+        ...(pointsOf(c).length > 1 ? [{ label: "Delete all camera points", run: () => ed.edit((p) => { const x = p.events.find((y) => y.id === c.id)!; for (const n of ["scale", "x", "y", "rot", "opacity"] as const) x[n] = valueAt(x, n, k); delete x.keys; }) }] : []),
+      ] };
+      return;
+    }
+    ed.point = null;
     const m = c.media ? ed.media.get(c.media) : undefined, r = ed.readyOf(c);
     menu = { x: e.clientX, y: e.clientY, items: [
       ...(r?.error && m ? [{ label: "Try to get it ready again", run: () => ed.retry(m, gameLook(c)) } as Item, "-" as Item] : []),
-      { label: "Split at the playhead", keys: "S", run: () => ed.split() },
+      ...(f.track?.kind === "video" ? [{ label: "Add a camera point here", keys: "K", run: () => { ed.seek(t); player.jumped(); ed.addPoint(); } }] : []),
+      { label: "Split at the white line", keys: "S", run: () => ed.split() },
       { label: "Cut", keys: "Ctrl+X", run: () => { ed.copy(); ed.remove(); } },
       { label: "Copy", keys: "Ctrl+C", run: () => ed.copy() },
       { label: "Paste its look onto the selection", keys: "Ctrl+Shift+V", run: () => ed.pasteLook() },
@@ -353,6 +386,39 @@
       "-",
       { label: "Delete", keys: "Del", run: () => ed.remove(false) },
       { label: "Delete and close the gap", keys: "Shift+Del", run: () => ed.remove(true) },
+    ] };
+  }
+
+  const loop = () => ed.edit((p) => (p.loop = { a: p.loop.a, b: p.loop.b > p.loop.a ? p.loop.b : ed.length, on: !p.loop.on }));
+
+  /** What is not needed for every edit. */
+  function tools(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    menu = { x: r.left, y: r.bottom + 4, items: [
+      { label: "Clips stick to each other", keys: "N", on: ed.snap, run: () => (ed.snap = !ed.snap) },
+      { label: "Close gaps by itself", keys: "R", on: ed.ripple, run: () => (ed.ripple = !ed.ripple) },
+      { label: "Play a part in a loop", keys: "L", on: ed.project.loop.on, run: loop },
+      "-",
+      { label: "Add a marker here", keys: "M", run: () => ed.addMarker() },
+      { label: "Add a video track", run: () => ed.addTrack("video") },
+      { label: "Add a sound track", run: () => ed.addTrack("audio") },
+      "-",
+      { label: "All shortcuts", keys: "?", run: () => (ed.dialog = "keys") },
+    ] };
+  }
+
+  function trackMenu(e: MouseEvent, track: Track) {
+    e.preventDefault();
+    const move = (by: number) => ed.edit((p) => { const i = p.tracks.findIndex((t) => t.id === track.id); if (p.tracks[i + by]?.kind === track.kind) p.tracks.splice(i + by, 0, ...p.tracks.splice(i, 1)); });
+    menu = { x: e.clientX, y: e.clientY, items: [
+      { label: track.kind === "video" ? "Show only this track" : "Play only this track", on: track.solo, run: () => ed.track(track.id, (t) => (t.solo = !t.solo)) },
+      { label: "Lock, so nothing moves", on: track.lock, run: () => ed.track(track.id, (t) => (t.lock = !t.lock)) },
+      "-",
+      { label: "Rename", run: () => (renaming = track.id) },
+      { label: track.h > 60 ? "Make it small" : "Make it tall", run: () => ed.track(track.id, (t) => (t.h = t.h > 60 ? 44 : 84)) },
+      { label: "Move up", run: () => move(-1) },
+      { label: "Move down", run: () => move(1) },
+      "-", { label: "Delete the track", run: () => ed.removeTrack(track.id) },
     ] };
   }
 
@@ -410,32 +476,24 @@
 
 <section class="timeline" aria-label="Timeline">
   <div class="tools">
-    <button class="tool" title="Split at the playhead (S)" onclick={() => ed.split()}><Scissors size={15} /></button>
-    <button class="tool" title="Delete (Del)" disabled={!ed.selected.length} onclick={() => ed.remove()}><Trash size={15} /></button>
-    <button class="tool" title="Marker (M)" onclick={() => ed.addMarker()}><Flag size={15} /></button>
-    <span class="line"></span>
-    <button class="tool" class:on={ed.snap} title="Snapping (N). Hold Alt to turn it off for one drag" onclick={() => (ed.snap = !ed.snap)}><Magnet size={15} /></button>
-    <button class="tool" class:on={ed.ripple} title="Close gaps: deleting and trimming moves what follows (R)" onclick={() => (ed.ripple = !ed.ripple)}><FoldHorizontal size={15} /></button>
-    <button class="tool" class:on={ed.project.loop.on} title="Loop (L). Shift-drag on the ruler to set it" onclick={() => ed.edit((p) => (p.loop = { a: p.loop.a, b: p.loop.b > p.loop.a ? p.loop.b : ed.length, on: !p.loop.on }))}><Repeat size={15} /></button>
+    <button class="tool" title="Cut the clip in two at the white line (S)" disabled={!ed.project.events.length} onclick={() => ed.split()}><Scissors size={14} /> Split</button>
+    <button class="tool" title="Delete the selected clip (Del)" disabled={!ed.selected.length} onclick={() => ed.remove()}><Trash size={14} /> Delete</button>
+    <button class="tool" title="Keep how the picture looks here. It glides from camera point to camera point (K)" disabled={!ed.project.events.length} onclick={() => ed.addPoint()}><Diamond size={13} /> Add camera point</button>
+    <button class="tool" title="Tracks, markers, loop and how clips behave" aria-haspopup="menu" onclick={tools}><Ellipsis size={15} /> More</button>
+    {#if ed.project.loop.on}<button class="tool on" title="Only the loop plays. Click to turn it off (L)" onclick={loop}><Repeat size={13} /> Loop</button>{/if}
+    {#if ed.ripple}<button class="tool on" title="Deleting and trimming moves what follows. Click to turn it off (R)" onclick={() => (ed.ripple = false)}><FoldHorizontal size={13} /> Close gaps</button>{/if}
     <span class="grow"></span>
-    <button class="tool wide" onclick={() => ed.addTrack("video")}><Plus size={13} /> Video track</button>
-    <button class="tool wide" onclick={() => ed.addTrack("audio")}><Plus size={13} /> Sound track</button>
-    <span class="line"></span>
-    <input class="zoom" type="range" min="0" max="100" aria-label="Zoom" value={(Math.log(ed.zoom / 1.2) / Math.log(750)) * 100} oninput={(e) => zoomTo(1.2 * 750 ** (+e.currentTarget.value / 100), Math.max(0, xOf(view, ed.time)))} />
+    <ZoomOut size={14} />
+    <input class="zoom" type="range" min="0" max="100" title="Zoom (wheel on the timeline)" aria-label="Zoom" value={(Math.log(ed.zoom / 1.2) / Math.log(750)) * 100} style:--p={`${(Math.log(ed.zoom / 1.2) / Math.log(750)) * 100}%`} oninput={(e) => zoomTo(1.2 * 750 ** (+e.currentTarget.value / 100), Math.max(0, xOf(view, ed.time)))} />
     <button class="tool" title="Show everything (Shift+Z)" onclick={fit}><Maximize size={14} /></button>
   </div>
   <div class="work">
     <div class="heads" onwheel={(e) => { e.preventDefault(); top = clamp(top + e.deltaY, 0, maxTop); }}>
-      <div class="corner">{ed.project.fps} fps</div>
+      <div class="corner">Tracks</div>
       <div class="clipper">
         {#each rowsOf(ed.project, view) as { track, y } (track.id)}
-          <div class="head" class:audio={track.kind === "audio"} style:top={`${y - RULER}px`} style:height={`${track.h}px`} role="group"
-            oncontextmenu={(e) => { e.preventDefault(); menu = { x: e.clientX, y: e.clientY, items: [
-              { label: "Rename", run: () => (renaming = track.id) },
-              { label: track.h > 60 ? "Make it small" : "Make it tall", run: () => ed.track(track.id, (t) => (t.h = t.h > 60 ? 44 : 84)) },
-              { label: "Move up", run: () => ed.edit((p) => { const i = p.tracks.findIndex((t) => t.id === track.id); if (i > 0 && p.tracks[i - 1].kind === track.kind) p.tracks.splice(i - 1, 0, ...p.tracks.splice(i, 1)); }) },
-              { label: "Move down", run: () => ed.edit((p) => { const i = p.tracks.findIndex((t) => t.id === track.id); if (p.tracks[i + 1]?.kind === track.kind) p.tracks.splice(i + 1, 0, ...p.tracks.splice(i, 1)); }) },
-              "-", { label: "Delete the track", run: () => ed.removeTrack(track.id) }] }; }}>
+          <div class="head" style:top={`${y - RULER}px`} style:height={`${track.h}px`} role="group"
+            oncontextmenu={(e) => trackMenu(e, track)}>
             {#if renaming === track.id}
               <!-- svelte-ignore a11y_autofocus -->
               <input class="name" autofocus value={track.name} onblur={(e) => { const v = e.currentTarget.value.trim(); renaming = ""; if (v && v !== track.name) ed.track(track.id, (t) => (t.name = v)); }} onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
@@ -446,11 +504,12 @@
               <button class:off={track.mute} title={track.kind === "video" ? "Show or hide" : "Mute"} onclick={() => ed.track(track.id, (t) => (t.mute = !t.mute))}>
                 {#if track.kind === "video"}{#if track.mute}<EyeOff size={13} />{:else}<Eye size={13} />{/if}{:else if track.mute}<VolumeX size={13} />{:else}<Volume2 size={13} />{/if}
               </button>
-              <button class:lit={track.solo} title="Only this track" onclick={() => ed.track(track.id, (t) => (t.solo = !t.solo))}><Headphones size={13} /></button>
-              <button class:lit={track.lock} title="Lock" onclick={() => ed.track(track.id, (t) => (t.lock = !t.lock))}>{#if track.lock}<Lock size={13} />{:else}<LockOpen size={13} />{/if}</button>
+              {#if track.solo}<button class="lit" title="Only this track. Click to turn it off" onclick={() => ed.track(track.id, (t) => (t.solo = false))}><Headphones size={13} /></button>{/if}
+              {#if track.lock}<button class="lit" title="Locked. Click to unlock" onclick={() => ed.track(track.id, (t) => (t.lock = false))}><Lock size={13} /></button>{/if}
               {#if track.kind === "audio"}
-                <input type="range" min="0" max="2" step="0.01" value={track.gain} title={`Volume ${Math.round(track.gain * 100)}%`} oninput={(e) => { const v = +e.currentTarget.value; ed.live((p) => (p.tracks.find((t) => t.id === track.id)!.gain = v)); }} onchange={() => ed.settle()} ondblclick={() => ed.track(track.id, (t) => (t.gain = 1))} />
+                <input type="range" min="0" max="2" step="0.01" value={track.gain} title={`Volume ${Math.round(track.gain * 100)}%`} oninput={(e) => { const v = +e.currentTarget.value; ed.live((p) => (p.tracks.find((t) => t.id === track.id)!.gain = v)); }} onchange={() => ed.settle()} ondblclick={() => ed.track(track.id, (t) => (t.gain = 1))} style:--p={`${track.gain * 50}%`} />
               {/if}
+              <button class="dots" title="More" aria-haspopup="menu" onclick={(e) => trackMenu(e, track)}><Ellipsis size={13} /></button>
             </div>
           </div>
         {/each}
@@ -463,7 +522,7 @@
         <div class="landing" style:left={`${xOf(view, landing.t)}px`} style:top={`${landing.y}px`} style:height={`${landing.track?.h ?? 60}px`}></div>
       {/if}
       {#if !ed.project.events.length}
-        <div class="hint"><b>Drag a recording here</b><span>or double-click one on the left. The wheel zooms, S splits, Space plays.</span></div>
+        <div class="hint"><b>Drag a recording here</b><span>or point at one on the left and click Add</span></div>
       {/if}
     </div>
   </div>
@@ -473,34 +532,33 @@
 <style>
   .timeline { display: flex; flex-direction: column; min-height: 0; height: 100%; background: var(--bg-sunken); border-top: 1px solid var(--border); }
   .tools { display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface-1); flex-shrink: 0; }
-  .tool { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 28px; height: 26px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-2); transition: background var(--fast) var(--ease), color var(--fast) var(--ease); }
+  .tools > :global(svg) { margin-right: 4px; color: var(--text-4); }
+  .tool { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 28px; height: 26px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); font-size: 12px; font-weight: 500; background: transparent; color: var(--text-2); transition: background var(--fast) var(--ease), color var(--fast) var(--ease); }
   .tool:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
   .tool:disabled { opacity: 0.35; }
   .tool.on { color: var(--lavender); background: var(--accent-soft); }
-  .tool.wide { padding: 0 8px; font-size: 12px; }
-  .line { width: 1px; height: 16px; margin: 0 6px; background: var(--border-strong); }
   .grow { flex: 1; }
   .zoom { width: 110px; }
   .work { flex: 1; display: flex; min-height: 0; }
   .heads { width: 168px; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--surface-1); display: flex; flex-direction: column; }
   .corner { height: 30px; padding: 0 10px; display: flex; align-items: center; font-size: 11px; color: var(--text-3); border-bottom: 1px solid var(--border); flex-shrink: 0; }
   .clipper { position: relative; flex: 1; overflow: hidden; }
-  .head { position: absolute; left: 0; right: 0; padding: 5px 6px 5px 10px; background: var(--surface-2); display: flex; flex-direction: column; justify-content: center; gap: 2px; box-shadow: inset 2px 0 0 #6d4bb0; overflow: hidden; }
-  .head.audio { box-shadow: inset 2px 0 0 #2a7a73; }
+  .head { position: absolute; left: 0; right: 0; padding: 5px 6px 5px 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; justify-content: center; gap: 2px; overflow: hidden; }
   .name { width: 100%; padding: 0; border: 0; background: none; text-align: left; font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   input.name { background: var(--bg-sunken); border-radius: 3px; padding: 0 4px; }
   .switches { display: flex; align-items: center; gap: 1px; margin-left: -5px; }
-  .switches button { width: 23px; height: 20px; display: grid; place-items: center; border: 0; border-radius: 4px; background: none; color: var(--text-3); }
+  .switches button { width: 23px; height: 20px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--text-3); }
   .switches button:hover { color: var(--text); background: var(--surface-3); }
   .switches button.off { color: var(--danger); }
   .switches button.lit { color: var(--warn); }
-  .switches input { flex: 1; min-width: 0; margin-left: 4px; }
+  .switches input { flex: 1; min-width: 0; margin: 0 4px; }
+  .switches .dots { margin-left: auto; }
   .area { position: relative; flex: 1; min-width: 0; overflow: hidden; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
-  .playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: #fff; pointer-events: none; box-shadow: 0 0 6px rgba(158, 89, 255, 0.9); }
+  .playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: #fff; pointer-events: none; }
   .playhead i { position: absolute; top: 14px; left: -5px; width: 11px; height: 14px; background: #fff; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); }
   .playhead.hidden { display: none; }
-  .landing { position: absolute; width: 2px; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 0 18px var(--accent); pointer-events: none; }
+  .landing { position: absolute; width: 2px; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); pointer-events: none; }
   .hint { position: absolute; inset: 30px 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--text-3); pointer-events: none; }
   .hint b { color: var(--text-2); font-size: 14px; }
 </style>

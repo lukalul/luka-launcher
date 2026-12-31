@@ -39,6 +39,9 @@ function base64(a: Float32Array): string {
   return btoa(s);
 }
 
+/** Above this many frames a second the numbers are written for every second, third... frame, and the exporter fills in the time between. */
+const ROWS = 1000;
+
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
 export async function buildPlan(project: Project, o: ExportOptions) {
@@ -50,7 +53,7 @@ export async function buildPlan(project: Project, o: ExportOptions) {
   const over = overlaps(p);
   const media = new Map(p.media.map((m) => [m.id, m]));
   const sources: Source[] = [];
-  const layers: { source: number; first: number; count: number; rows: string; step: number }[] = [];
+  const layers: { source: number; first: number; count: number; rows: string; every: number; step: number }[] = [];
 
   for (const c of stacked(p)) {
     const first = Math.max(0, Math.ceil((c.start - o.from) * fps - 1e-6));
@@ -59,20 +62,22 @@ export async function buildPlan(project: Project, o: ExportOptions) {
     if (count <= 0) continue;
     const m = c.media ? media.get(c.media) : undefined;
     if (c.kind === "media" && !m?.picture) continue;
-    const rows = new Float32Array(count * ROW);
-    for (let i = 0; i < count; i++) write(p, c, over.get(c.id)!, (first + i) / fps + o.from - c.start, m, rows, i * ROW);
+    const every = Math.max(1, Math.ceil(fps / ROWS)), lines = Math.ceil((count - 1) / every) + 1;
+    const at = (i: number) => Math.min(i * every, count - 1);
+    const rows = new Float32Array(lines * ROW);
+    for (let i = 0; i < lines; i++) write(p, c, over.get(c.id)!, (first + at(i)) / fps + o.from - c.start, m, rows, i * ROW);
     // the largest this picture gets, in frame heights
     let big = 0;
     const frame = width / height;
-    for (let i = 0; i < count; i++) big = Math.max(big, 1 / Math.hypot(rows[i * ROW + UV + 3] / frame, rows[i * ROW + UV + 4]));
+    for (let i = 0; i < lines; i++) big = Math.max(big, 1 / Math.hypot(rows[i * ROW + UV + 3] / frame, rows[i * ROW + UV + 4]));
     let same = count > 1;
-    const step = count > 1 ? rows[ROW + T] - rows[T] : 0;
-    for (let i = 1; same && i < count; i++) {
-      if (Math.abs(rows[i * ROW + T] - rows[T] - step * i) > 0.002) same = false;
+    const step = count > 1 ? (rows[ROW + T] - rows[T]) / at(1) : 0;
+    for (let i = 1; same && i < lines; i++) {
+      if (Math.abs(rows[i * ROW + T] - rows[T] - step * at(i)) > 0.002) same = false;
       for (let k = 1; same && k < ROW; k++) if (rows[i * ROW + k] !== rows[k]) same = false;
     }
     const exact = same ? (played(c, (first + count - 1) / fps + o.from - c.start) - played(c, first / fps + o.from - c.start)) / (count - 1) : 0;
-    layers.push({ source: sources.length, first, count, rows: base64(same ? rows.slice(0, ROW) : rows), step: exact });
+    layers.push({ source: sources.length, first, count, rows: base64(same ? rows.slice(0, ROW) : rows), every, step: exact });
     sources.push(await source(p, c, m, big, first / fps + o.from - c.start, (last - 1) / fps + o.from - c.start));
   }
 
