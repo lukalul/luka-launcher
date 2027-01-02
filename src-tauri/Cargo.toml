@@ -1,6 +1,6 @@
 [package]
 name = "luka-launcher-next"
-version = "4.1.1"
+version = "4.2.0"
 description = "luka launcher (Tauri)"
 edition = "2021"
 publish = false
@@ -8,6 +8,10 @@ publish = false
 [lib]
 name = "luka_launcher_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# test builds only: see test_jars in install.rs
+testjars = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -35,8 +39,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 rsa = { version = "0.9", features = ["sha2"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation", "Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 webview2-com = "0.39"
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 
 [target.'cfg(unix)'.dependencies]
 tar = "0.4"

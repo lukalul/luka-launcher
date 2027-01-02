@@ -205,6 +205,7 @@ pub fn build(note: &str, parts: &[String]) -> Res<(Vec<u8>, Built)> {
     kv("minecraft", version.id.into());
     kv("renderer", settings.renderer().into());
     kv("frameDecoupling", settings.frame_decoupling().to_string());
+    kv("oldOverlays", settings.old_overlays().to_string());
     kv("luka", luka_version());
     if let Some(b) = crate::branches::chosen() {
         kv("branch", format!("{} {}", b.id, b.version));

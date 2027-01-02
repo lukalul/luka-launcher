@@ -92,6 +92,12 @@ impl Settings {
         self.values.get_or("frameDecoupling", "true").trim() != "false"
     }
 
+    /// "Old overlay support": luka Vulkan answers overlays made for the original 1.8.9 (names, OpenGL functions). Off
+    /// unless switched on.
+    pub fn old_overlays(&self) -> bool {
+        self.values.get_or("oldOverlays", "false").trim() == "true"
+    }
+
     /// luka mods the player switched off (`replays=false`, `nowPlaying=false`, `schematics=false`), as their jars' names begin. They are kept
     /// in this file, not in the mods folder, so an update that brings a new jar does not bring them back.
     pub fn mods_off(&self) -> Vec<&'static str> {
@@ -315,6 +321,7 @@ pub struct SettingsView {
     pub nv_optimize: bool,
     pub no_hit_delay: bool,
     pub frame_decoupling: bool,
+    pub old_overlays: bool,
     pub replays: bool,
     pub now_playing: bool,
     pub schematics: bool,
@@ -343,6 +350,7 @@ pub fn view() -> SettingsView {
         nv_optimize: s.get("nvOptimize", "true").trim() == "true",
         no_hit_delay: s.no_hit_delay(),
         frame_decoupling: s.frame_decoupling(),
+        old_overlays: s.old_overlays(),
         replays: !s.mods_off().contains(&"subframe-"),
         now_playing: !s.mods_off().contains(&"nowplaying-"),
         schematics: !s.mods_off().contains(&"schematics-"),
@@ -385,7 +393,7 @@ pub fn set_from_ui(key: &str, value: &str) -> Res<()> {
             }
             Settings::set("onLaunch", value)
         }
-        "discordStatus" | "nvOptimize" | "noHitDelay" | "frameDecoupling" | "replays" | "nowPlaying" | "schematics" => {
+        "discordStatus" | "nvOptimize" | "noHitDelay" | "frameDecoupling" | "oldOverlays" | "replays" | "nowPlaying" | "schematics" => {
             if value != "true" && value != "false" {
                 return Err("Expected true or false".into());
             }

@@ -29,6 +29,7 @@ export interface SettingsView {
   nvOptimize: boolean;
   noHitDelay: boolean;
   frameDecoupling: boolean;
+  oldOverlays: boolean;
   /** SubFrame, the replay mod, is installed */
   replays: boolean;
   nowPlaying: boolean;

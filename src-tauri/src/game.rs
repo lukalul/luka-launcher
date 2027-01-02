@@ -41,6 +41,11 @@ fn decoupling(on: bool, renderer: &str) -> (Option<&'static str>, Vec<(&'static 
     }
 }
 
+/// Settings > Old overlay support: read by luka Vulkan for 1.8.9 on Windows.
+fn old_overlays(on: bool, renderer: &str, version: &str) -> Option<(&'static str, &'static str)> {
+    (on && cfg!(windows) && renderer == "vulkan" && version == "1.8.9").then_some(("ASTATINE_COMPAT", "1"))
+}
+
 /// Generated once per luka folder; the game's crash reports carry it (never an account).
 pub fn install_id(root: &Path) -> String {
     let file = root.join("install-id.txt");
@@ -273,6 +278,7 @@ pub fn prepare(root: &Path, v: &GameVersion, settings: &Settings, id: &Identity,
         let (property, variables) = decoupling(settings.frame_decoupling(), settings.renderer());
         c.extend(property.map(String::from)); // before the player's own Java arguments: theirs win
         env = variables;
+        env.extend(old_overlays(settings.old_overlays(), settings.renderer(), v.id));
         if settings.no_hit_delay() {
             // Settings > No hit delay: the only place a player turns the 1.8.9 miss penalty off (Envoy's CombatState)
             c.push("-Dluka.noHitDelay=true".into());
@@ -404,6 +410,14 @@ pub fn printable(command: &[String], token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_overlay_support_is_for_vulkan_on_1_8_9_only() {
+        assert_eq!(old_overlays(true, "vulkan", "1.8.9"), cfg!(windows).then_some(("ASTATINE_COMPAT", "1")));
+        assert_eq!(old_overlays(false, "vulkan", "1.8.9"), None);
+        assert_eq!(old_overlays(true, "normal", "1.8.9"), None);
+        assert_eq!(old_overlays(true, "vulkan", "1.7.10"), None);
+    }
+
     use super::*;
 
     #[test]

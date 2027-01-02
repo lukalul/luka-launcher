@@ -133,6 +133,24 @@
 
         <div class="row">
           <div class="label">
+            <span class="title">Old overlay support</span>
+            <span class="desc">Lets overlays made for the original Minecraft work with luka Vulkan. 1.8.9 on Windows only. Leave it off unless you use one; servers may not allow some of them. Takes effect the next time you press Play.</span>
+          </div>
+          <div class="control">
+            <Segmented
+              label="Old overlay support"
+              options={[
+                { value: "false", label: "Off" },
+                { value: "true", label: "On" },
+              ]}
+              value={s.oldOverlays ? "true" : "false"}
+              onchange={(v) => save("oldOverlays", v, "Old overlay support")}
+            />
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="label">
             <span class="title">No hit delay</span>
             <span class="desc">1.8.9 only. Removes the short delay after a hit that misses. Some servers turn it on for everyone; others may see it as unfair. Takes effect the next time you press Play.</span>
           </div>

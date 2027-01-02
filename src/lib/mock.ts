@@ -26,6 +26,7 @@ const settings = {
   nvOptimize: true,
   noHitDelay: false,
   frameDecoupling: true,
+  oldOverlays: false,
   replays: true,
   nowPlaying: true,
   schematics: true,

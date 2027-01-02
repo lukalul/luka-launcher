@@ -33,7 +33,9 @@ mod settingsync;
 mod skins;
 mod util;
 mod versions;
+mod warm;
 mod webview_guard;
+mod webview_repair;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -529,18 +531,27 @@ fn prepare_files(app: &AppHandle, st: &AppState, repair: bool) -> Res<(GameVersi
 }
 
 fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayResult> {
+    warm::stop();
     bans::check(util::root())?;
     if Settings::load().version_id() == idek::ID {
         return run_idek(app, st);
     }
     let root = util::root();
+    // The sign-in takes one to three seconds of waiting for Microsoft: it runs while the files are checked. A branch signs
+    // in by itself, and on a first install the download may take longer than the sign-in should be old.
+    let early = (branches::chosen().is_none() && install::is_installed(root, &GameVersion::of(&Settings::load().version_id())))
+        .then(|| std::thread::spawn(|| identity(&Settings::load(), &|_| {})));
     let (v, signed_in) = prepare_files(app, st, false)?;
     let settings = Settings::load();
     // Settings changed in the other games (luka 1.7.10 / 1.8.9, idek) come along.
     settingsync::before_play(&settings.version_id());
-    let id = match signed_in {
-        Some(id) => id,
-        None => identity(&settings, &|t| emit_progress(app, t, 0.01, "preparing"))?,
+    let id = match (signed_in, early) {
+        (Some(id), _) => id,
+        (None, Some(early)) => {
+            emit_progress(app, "Signing in", 0.97, "preparing");
+            early.join().map_err(|_| "The sign-in stopped. Press Play again.".to_string())??
+        }
+        (None, None) => identity(&settings, &|t| emit_progress(app, t, 0.01, "preparing"))?,
     };
     let java = install::find_usable_runtime(root).ok_or("Java is missing. Press Play again to download it.")?;
     let progress = |status: &str, f: f64| emit_progress(app, status, f, "preparing");
@@ -548,6 +559,13 @@ fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayRes
     let mut prepared = game::prepare(root, &v, &settings, &id, &java, &progress, &logf)?;
     if let Some(s) = server {
         game::join(&mut prepared.command, &v, s);
+    }
+    let warm_home = v.home(root);
+    let warm_clone = (!v.modern).then(|| prepared.command.clone());
+    let mut cache_used = false;
+    if !v.modern {
+        warm::apply(&mut prepared.command, &warm_home);
+        cache_used = prepared.command.iter().any(|a| a.starts_with("-XX:AOTCache="));
     }
     log_line(st, &format!("Command: {}", game::printable(&prepared.command, &id.access_token)), true);
     if std::env::var("LUKA_NEXT_AUTOTEST").as_deref() == Ok("dryrun") {
@@ -573,8 +591,19 @@ fn run_play(app: &AppHandle, st: &AppState, server: Option<&str>) -> Res<PlayRes
         _ => {}
     }
     let (code, tail) = running.wait();
+    let elapsed = util::now_ms().saturating_sub(started);
     scrub::scrub_game_folder(&prepared.game_dir); // a Java crash file lists the whole command line, token included
     log_line(st, &format!("Game closed (exit code {code})"), true);
+    if !v.modern {
+        if code != 0 && elapsed < 45_000 && cache_used {
+            warm::spoiled(&warm_home);
+        } else if code == 0 {
+            if let Some(clone) = warm_clone {
+                let mods = prepared.game_dir.join("mods");
+                std::thread::spawn(move || warm::make(clone, warm_home, mods));
+            }
+        }
+    }
     Ok(after_game(st, &prepared.game_dir, code, &tail, started))
 }
 
@@ -887,6 +916,9 @@ pub fn run() {
                 util::log("window view: drawing without the graphics card (webview-no-gpu)");
                 builder = builder.additional_browser_args(&format!("{} --disable-gpu", webview_guard::DEFAULT_ARGS));
             }
+            #[cfg(windows)]
+            let window = builder.build().unwrap_or_else(|e| webview_repair::offer(&e.to_string()));
+            #[cfg(not(windows))]
             let window = builder.build()?;
             webview_guard::watch(&window);
             // luka (2026-12-06): the window starts hidden and the page shows it after its first paint (no white flash).

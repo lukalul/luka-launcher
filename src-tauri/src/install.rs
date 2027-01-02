@@ -584,12 +584,30 @@ pub fn sync_mods(root: &Path, v: &GameVersion, manifest: &Value, renderer: &str,
         |m| if util::hash_matches(&m.target, &m.sha512, Algo::Sha512) { Ok(()) } else { fetch_mod(m) },
         |n, total| p(&format!("Checking mods {n}/{total}"), 0.70 + 0.26 * n as f64 / total.max(1) as f64),
     )?;
+    #[cfg(feature = "testjars")]
+    test_jars(v.id, &wanted)?;
     install_defaults(&home, set)?;
     if v.modern {
         write_renderer_args(&home, set)?;
         write_first_run_options_modern(&home)?;
     } else {
         write_first_run_options(&home)?;
+    }
+    Ok(())
+}
+
+/// Only in test builds (`--features testjars`): a jar in `test-jars/<version>/` beside the launcher replaces the
+/// released one of the same name. The next Play in an ordinary launcher puts the released one back.
+#[cfg(feature = "testjars")]
+fn test_jars(version: &str, wanted: &[ModFile]) -> Res<()> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.with_file_name("test-jars").join(version);
+    for m in wanted {
+        let jar = dir.join(&m.file);
+        if jar.is_file() {
+            fs::copy(&jar, &m.target).map_err(|e| format!("{}: {e}", m.file))?;
+            util::log(&format!("test jar: {version} {}", m.file));
+        }
     }
     Ok(())
 }
